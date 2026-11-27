@@ -105,7 +105,7 @@ The separate **Model check** workflow downloads the real model on a Mac runner, 
 
 ## Building locally
 
-Needs CMake 3.22+ and Xcode. JUCE 8.0.9 is downloaded automatically; ONNX Runtime is fetched by a script.
+Needs CMake 3.22+ and Xcode. JUCE 8.0.9 is downloaded automatically. ONNX Runtime is fetched by a script from Microsoft's NuGet package, because its GitHub repository and release downloads went offline in November 2026.
 
 ```sh
 scripts/fetch-onnxruntime.sh

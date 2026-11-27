@@ -1,23 +1,36 @@
 #!/bin/bash
-# Downloads the official ONNX Runtime build for this machine into third_party/onnxruntime/
-# (include/ and lib/), which is where CMakeLists.txt looks for it.
+# Puts ONNX Runtime for this machine into third_party/onnxruntime/ (include/ and lib/), which is
+# where CMakeLists.txt looks for it.
 #
 #   scripts/fetch-onnxruntime.sh
 #
+# The files come from Microsoft's official NuGet package (Microsoft.ML.OnnxRuntime), which carries
+# the C/C++ headers and the native library for every platform. ONNX Runtime's GitHub repository,
+# and the release downloads that lived there, went offline in November 2026.
+#
 # Optional environment:
-#   ONNXRUNTIME_VERSION   release to fetch (default below)
+#   ONNXRUNTIME_VERSION   version to fetch (default below)
+#   ONNXRUNTIME_SHA256    expected SHA-256 of the .nupkg, when fetching a version other than the default
 set -euo pipefail
 
-VERSION="${ONNXRUNTIME_VERSION:-1.31.1}"
+DEFAULT_VERSION="1.32.0"
+DEFAULT_SHA256=""       # filled in once the package's checksum has been recorded from a trusted run
+
+VERSION="${ONNXRUNTIME_VERSION:-$DEFAULT_VERSION}"
+EXPECTED_SHA256="${ONNXRUNTIME_SHA256:-}"
+if [[ -z "$EXPECTED_SHA256" && "$VERSION" == "$DEFAULT_VERSION" ]]; then
+    EXPECTED_SHA256="$DEFAULT_SHA256"
+fi
+
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DEST="$ROOT/third_party/onnxruntime"
 
 case "$(uname -s)-$(uname -m)" in
-    Darwin-arm64)   CANDIDATES=("onnxruntime-osx-arm64-$VERSION" "onnxruntime-osx-universal2-$VERSION") ;;
-    Darwin-x86_64)  CANDIDATES=("onnxruntime-osx-x86_64-$VERSION" "onnxruntime-osx-universal2-$VERSION") ;;
-    Linux-x86_64)   CANDIDATES=("onnxruntime-linux-x64-$VERSION") ;;
-    Linux-aarch64)  CANDIDATES=("onnxruntime-linux-aarch64-$VERSION") ;;
-    *) echo "No ONNX Runtime download known for $(uname -s) $(uname -m)." >&2; exit 1 ;;
+    Darwin-arm64)   RUNTIME="osx-arm64" ;;
+    Darwin-x86_64)  RUNTIME="osx-x64" ;;
+    Linux-x86_64)   RUNTIME="linux-x64" ;;
+    Linux-aarch64)  RUNTIME="linux-arm64" ;;
+    *) echo "No ONNX Runtime build known for $(uname -s) $(uname -m)." >&2; exit 1 ;;
 esac
 
 if [[ -f "$DEST/VERSION_NUMBER" && "$(cat "$DEST/VERSION_NUMBER")" == "$VERSION" && -d "$DEST/lib" ]]; then
@@ -28,75 +41,65 @@ fi
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
-RELEASE_API="https://api.github.com/repos/microsoft/onnxruntime/releases/tags/v$VERSION"
-AUTH=()
-if [[ -n "${GH_TOKEN:-${GITHUB_TOKEN:-}}" ]]; then
-    AUTH=(-H "Authorization: Bearer ${GH_TOKEN:-${GITHUB_TOKEN:-}}")
+URL="https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/$VERSION/microsoft.ml.onnxruntime.$VERSION.nupkg"
+echo "Downloading $URL"
+if ! curl -fsSL --retry 3 -o "$WORK/onnxruntime.nupkg" "$URL"; then
+    echo "Could not download ONNX Runtime $VERSION from NuGet." >&2
+    exit 1
 fi
 
-FOUND=""
-for name in "${CANDIDATES[@]}"; do
-    url="https://github.com/microsoft/onnxruntime/releases/download/v$VERSION/$name.tgz"
-    echo "Trying $url"
-    if curl -fsSL --retry 3 -o "$WORK/onnxruntime.tgz" "$url"; then
-        FOUND="$name"
-        break
-    fi
-done
+if command -v shasum >/dev/null 2>&1; then
+    ACTUAL_SHA256="$(shasum -a 256 "$WORK/onnxruntime.nupkg" | cut -d' ' -f1)"
+else
+    ACTUAL_SHA256="$(sha256sum "$WORK/onnxruntime.nupkg" | cut -d' ' -f1)"
+fi
+echo "SHA-256: $ACTUAL_SHA256"
 
-# The plain download address occasionally refuses; ask the API for the asset instead.
-if [[ -z "$FOUND" ]]; then
-    curl -sSL ${AUTH[@]+"${AUTH[@]}"} -H "Accept: application/vnd.github+json" -o "$WORK/release.json" "$RELEASE_API" || true
-    for name in "${CANDIDATES[@]}"; do
-        asset="$(python3 - "$WORK/release.json" "$name.tgz" <<'PY' || true
-import json, sys
-try:
-    release = json.load(open(sys.argv[1]))
-except Exception:
-    sys.exit(0)
-for a in release.get("assets", []):
-    if a.get("name") == sys.argv[2]:
-        print(a["url"])
-PY
-)"
-        if [[ -n "$asset" ]]; then
-            echo "Trying $asset ($name.tgz)"
-            if curl -fsSL --retry 3 ${AUTH[@]+"${AUTH[@]}"} -H "Accept: application/octet-stream" -o "$WORK/onnxruntime.tgz" "$asset"; then
-                FOUND="$name"
-                break
-            fi
-        fi
-    done
+if [[ -n "$EXPECTED_SHA256" && "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]]; then
+    echo "The package does not match the expected checksum ($EXPECTED_SHA256). Not using it." >&2
+    exit 1
 fi
 
-if [[ -z "$FOUND" ]]; then
-    echo "Could not download ONNX Runtime $VERSION. Set ONNXRUNTIME_VERSION to a release that exists." >&2
-    echo "What the release page lists:" >&2
-    grep -E '"(name|message|tag_name)"' "$WORK/release.json" 2>/dev/null | head -40 >&2 || true
+mkdir -p "$WORK/package"
+unzip -q "$WORK/onnxruntime.nupkg" -d "$WORK/package"
+
+HEADER="$(find "$WORK/package" -name onnxruntime_cxx_api.h | head -n 1)"
+LIBRARY_DIR="$WORK/package/runtimes/$RUNTIME/native"
+
+if [[ -z "$HEADER" || ! -d "$LIBRARY_DIR" ]]; then
+    echo "The package is not laid out as expected (headers or runtimes/$RUNTIME/native missing). It contains:" >&2
+    (cd "$WORK/package" && find . -maxdepth 3 | sort | head -80) >&2
     exit 1
 fi
 
 rm -rf "$DEST"
-mkdir -p "$DEST"
-tar -xzf "$WORK/onnxruntime.tgz" -C "$DEST" --strip-components 1
-find "$DEST" -name "*.dSYM" -prune -exec rm -rf {} +
+mkdir -p "$DEST/include" "$DEST/lib"
+cp -R "$(dirname "$HEADER")/." "$DEST/include/"
 
 if [[ "$(uname -s)" == "Darwin" ]]; then
-    # Keep one plainly named library whose install name matches, so the plugin can carry it in
+    # One plainly named library whose install name matches, so the plugin can carry it in
     # Contents/Frameworks and find it through @rpath.
-    REAL="$(find "$DEST/lib" -type f -name "libonnxruntime*.dylib" | head -n 1)"
+    REAL="$(find "$LIBRARY_DIR" -maxdepth 1 -type f -name "libonnxruntime*.dylib" | head -n 1)"
     if [[ -z "$REAL" ]]; then
-        echo "The download did not contain libonnxruntime.dylib." >&2
+        echo "The package has no libonnxruntime.dylib for $RUNTIME." >&2
+        ls -la "$LIBRARY_DIR" >&2
         exit 1
     fi
 
-    cp "$REAL" "$WORK/libonnxruntime.dylib"
-    find "$DEST/lib" -name "libonnxruntime*.dylib" -delete
-    cp "$WORK/libonnxruntime.dylib" "$DEST/lib/libonnxruntime.dylib"
+    cp "$REAL" "$DEST/lib/libonnxruntime.dylib"
+    chmod u+w "$DEST/lib/libonnxruntime.dylib"
     install_name_tool -id "@rpath/libonnxruntime.dylib" "$DEST/lib/libonnxruntime.dylib"
     codesign --force --sign - "$DEST/lib/libonnxruntime.dylib"
-    lipo -archs "$DEST/lib/libonnxruntime.dylib"
+    echo "Architectures: $(lipo -archs "$DEST/lib/libonnxruntime.dylib")"
+    echo "Built for: $(otool -l "$DEST/lib/libonnxruntime.dylib" | grep -A3 LC_BUILD_VERSION | grep minos | head -n 1 | xargs)"
+else
+    cp "$LIBRARY_DIR"/libonnxruntime*.so* "$DEST/lib/"
+    # The library asks to be found as libonnxruntime.so.1 at run time.
+    if [[ -f "$DEST/lib/libonnxruntime.so" && ! -e "$DEST/lib/libonnxruntime.so.1" ]]; then
+        ln -s libonnxruntime.so "$DEST/lib/libonnxruntime.so.1"
+    fi
 fi
 
 echo "$VERSION" > "$DEST/VERSION_NUMBER"
-echo "ONNX Runtime $VERSION ($FOUND) is in $DEST"
+echo "ONNX Runtime $VERSION ($RUNTIME) is in $DEST"
+ls -lh "$DEST/lib"

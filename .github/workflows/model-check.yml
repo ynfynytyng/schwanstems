@@ -58,8 +58,6 @@ jobs:
           fi
 
       - name: Fetch ONNX Runtime
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: scripts/fetch-onnxruntime.sh
 
       - name: Build the command-line tool

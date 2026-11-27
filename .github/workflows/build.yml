@@ -42,12 +42,13 @@ jobs:
         run: |
           mkdir -p test-output
           python3 tests/make_test_model.py test-output/gains.onnx --mode gains
-          build/schwanstems_tests_artefacts/Release/schwanstems_tests test-output/gains.onnx test-output/engine
+          python3 tests/make_test_model.py test-output/gains1.onnx --mode gains --stems 1
+          build/schwanstems_tests_artefacts/Release/schwanstems_tests test-output/gains.onnx test-output/engine test-output/gains1.onnx
 
       - name: Plugin tests
         run: |
           build/schwanstems_plugin_tests_artefacts/Release/schwanstems_plugin_tests \
-            test-output/gains.onnx test-output/plugin test-output/editor.png
+            test-output/gains.onnx test-output/plugin test-output/editor.png test-output/gains1.onnx
 
       - name: Compare the engine with the Python reference
         run: tests/run_reference_check.sh build/schwanstems-cli_artefacts/Release/schwanstems-cli test-output/reference

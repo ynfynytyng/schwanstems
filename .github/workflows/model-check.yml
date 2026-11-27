@@ -5,18 +5,14 @@ name: Model check
 # agrees with the Python reference on the real network, and how fast it runs.
 #
 # The model is slow on a hosted runner (a few minutes for the 8 second clip), so this is kept
-# out of the normal build.
+# out of the normal build. It also tries the Core ML backend, on this model and on one converted
+# by tools/export_model.py.
 #
 # Runs by hand, and whenever the model definition, the ONNX Runtime version or this file changes.
 on:
   workflow_dispatch:
-    inputs:
-      coreml:
-        description: Also try the Core ML backend
-        type: boolean
-        default: false
   push:
-    branches: [main]
+    branches: [main, extra-stems-coreml]
     paths:
       - src/engine/ModelSpec.cpp
       - scripts/fetch-onnxruntime.sh
@@ -104,18 +100,68 @@ jobs:
       - name: Separate on the CPU
         run: |
           /usr/bin/time -l build/schwanstems-cli_artefacts/Release/schwanstems-cli \
-            model-output/clip.wav model-output/cpu --model model/model.onnx
+            model-output/clip.wav model-output/cpu --model model/model.onnx --compute cpu
 
       - name: Compare with the Python reference
         run: |
           python3 tests/reference_separate.py model-output/clip.wav model/model.onnx model-output/cpu \
             --stems bass,drums,other,vocals,guitar,piano --tolerance 2e-3
 
-      - name: Separate with Core ML (experimental)
-        if: ${{ inputs.coreml }}
+      # "Auto" times one chunk on the CPU and on Core ML and keeps Core ML only if it is faster
+      # and matches. A hosted runner has no real GPU, so the timings here say little about a real
+      # Mac; what this shows is whether Core ML loads the model, how much of it Core ML takes,
+      # and that whichever backend Auto picks gives the right answer.
+      - name: "Core ML and Auto: the six-stem model"
+        timeout-minutes: 25
         continue-on-error: true
+        env:
+          SCHWANSTEMS_DATA_DIR: ${{ github.workspace }}/model-output/data
         run: |
+          set +e
           /usr/bin/time -l build/schwanstems-cli_artefacts/Release/schwanstems-cli \
-            model-output/clip.wav model-output/coreml --model model/model.onnx --coreml
-          python3 tests/reference_separate.py model-output/clip.wav model/model.onnx model-output/coreml \
-            --stems bass,drums,other,vocals,guitar,piano --tolerance 2e-2
+            model-output/clip.wav model-output/auto --model model/model.onnx --compute auto --retest --verbose \
+            > model-output/auto.log 2>&1
+          code=$?
+          grep -E "CoreML|Core ML|ran on|Took|Failed|maximum resident|peak memory|  real" model-output/auto.log | cut -c1-400 | head -n 120
+          echo "exit code $code"
+          [[ $code -eq 0 ]] || exit $code
+          cat model-output/data/backend.json
+          python3 tests/check_stems.py agree model-output/cpu model-output/auto --min-db 40
+
+      # The same question for a model converted by tools/export_model.py (which is written to be
+      # easy for Core ML). Random weights are enough: what Core ML can take, and how fast it runs,
+      # depend on the network's structure, not on its weights.
+      - name: "Core ML and Auto: a model from tools/export_model.py"
+        timeout-minutes: 25
+        continue-on-error: true
+        env:
+          SCHWANSTEMS_DATA_DIR: ${{ github.workspace }}/model-output/data
+        run: |
+          python3 -m pip install --quiet torch
+          python3 tools/export_model.py --random --stems synth --sample-rate 48000 --chunk-samples 240000 \
+            --output model-output/random_synth.onnx | grep -vE "Warning|warn" | head -n 12
+          python3 - <<'PY'
+          import numpy as np
+          import soundfile as sf
+
+          rate = 48000
+          t = np.arange(rate * 7) / rate
+          rng = np.random.default_rng(4)
+          left = 0.3 * np.sin(2 * np.pi * 196 * t) + 0.15 * np.sin(2 * np.pi * 1244 * t) + 0.02 * rng.standard_normal(t.size)
+          right = 0.25 * np.sin(2 * np.pi * 98 * t) + 0.2 * np.sin(2 * np.pi * 2637 * t) + 0.02 * rng.standard_normal(t.size)
+          sf.write("model-output/clip48.wav", np.stack([left, right], 1).astype("float32"), rate, subtype="FLOAT")
+          PY
+
+          SPEC=(--model model-output/random_synth.onnx --stems synth --rate 48000 --chunk 240000 --no-exact-sum)
+          CLI=build/schwanstems-cli_artefacts/Release/schwanstems-cli
+          "$CLI" model-output/clip48.wav model-output/synth-cpu "${SPEC[@]}" --compute cpu | tail -n 3
+
+          set +e
+          /usr/bin/time -l "$CLI" model-output/clip48.wav model-output/synth-auto "${SPEC[@]}" --compute auto --retest --verbose \
+            > model-output/synth-auto.log 2>&1
+          code=$?
+          grep -E "CoreML|Core ML|ran on|Took|Failed|maximum resident|peak memory|  real" model-output/synth-auto.log | cut -c1-400 | head -n 120
+          echo "exit code $code"
+          [[ $code -eq 0 ]] || exit $code
+          cat model-output/data/backend.json
+          python3 tests/check_stems.py agree model-output/synth-cpu model-output/synth-auto --min-db 40

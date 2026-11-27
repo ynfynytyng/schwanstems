@@ -3,7 +3,7 @@
 
 namespace
 {
-const char* const busNames[SchwanStemsProcessor::maxStems] = { "Vocals", "Drums", "Bass", "Guitar", "Piano", "Other", "Stem 7", "Stem 8" };
+const char* const busNames[SchwanStemsProcessor::maxStems] = { "Vocals", "Drums", "Bass", "Guitar", "Piano", "Other", "Synth", "Orchestral" };
 
 /** Four-point Hermite interpolation between y1 and y2. */
 inline float hermite (float y0, float y1, float y2, float y3, float t) noexcept
@@ -290,13 +290,15 @@ void SchwanStemsProcessor::renderSlice (juce::AudioBuffer<float>& buffer, int st
 }
 
 //==============================================================================
-schwan::Separator::Options SchwanStemsProcessor::currentOptions() const
+schwan::SeparationSettings SchwanStemsProcessor::currentSettings() const
 {
     const juce::ScopedLock lock (sessionLock);
-    schwan::Separator::Options options;
-    options.stepFraction = quality == 0 ? 0.75 : 0.5;
-    options.useCoreML = useCoreML;
-    return options;
+    schwan::SeparationSettings settings;
+    settings.stepFraction = quality == 0 ? 0.75 : 0.5;
+    settings.compute = compute == 1 ? schwan::Compute::cpu
+                     : compute == 2 ? schwan::Compute::coreML
+                                    : schwan::Compute::automatic;
+    return settings;
 }
 
 void SchwanStemsProcessor::loadFile (const juce::File& file)
@@ -305,17 +307,68 @@ void SchwanStemsProcessor::loadFile (const juce::File& file)
         const juce::ScopedLock lock (sessionLock);
         sourcePath = file.getFullPathName();
         pendingSource = model.isInstalled() ? juce::File() : file;
+        notice.clear();
     }
 
     previewPlaying = false;
-    worker.separate (file, model, currentOptions());
+    worker.separate (file, schwan::Pipeline::standard (getExtraStems()), currentSettings());
     sendChangeMessage();
 }
 
 void SchwanStemsProcessor::cancelWork()
 {
     worker.cancel();
+
+    // Cancelled while adding the extra stems? The six stems are finished, so show those.
+    const auto sixStems = worker.finishedSixStemFolder();
+    if (sixStems != juce::File() && worker.getStatus().state == schwan::StemWorker::State::cancelled)
+        worker.loadCached (sixStems);
+
     sendChangeMessage();
+}
+
+juce::String SchwanStemsProcessor::installModelFiles (const juce::StringArray& paths)
+{
+    juce::StringArray lines;
+    for (auto& path : paths)
+    {
+        juce::String message;
+        schwan::installModelFile (juce::File (path), message);
+        lines.add (message);
+    }
+
+    const auto text = lines.joinIntoString (" ");
+    juce::File waiting;
+    {
+        const juce::ScopedLock lock (sessionLock);
+        notice = text;
+        if (model.isInstalled())
+        {
+            waiting = pendingSource;
+            pendingSource = juce::File();
+        }
+    }
+
+    // A song was waiting for the main model: carry on with it.
+    if (waiting.existsAsFile() && ! worker.isBusy())
+        loadFile (waiting);
+
+    sendChangeMessage();
+    return text;
+}
+
+juce::String SchwanStemsProcessor::getNotice() const
+{
+    const juce::ScopedLock lock (sessionLock);
+    return notice;
+}
+
+int SchwanStemsProcessor::getNumExtraModelsInstalled() const
+{
+    int count = 0;
+    for (auto& extra : schwan::Pipeline::knownExtras())
+        count += extra.isInstalled() ? 1 : 0;
+    return count;
 }
 
 void SchwanStemsProcessor::downloadModel()
@@ -357,8 +410,10 @@ juce::String SchwanStemsProcessor::getSourceName() const
 
 int SchwanStemsProcessor::getQuality() const            { const juce::ScopedLock lock (sessionLock); return quality; }
 void SchwanStemsProcessor::setQuality (int q)           { const juce::ScopedLock lock (sessionLock); quality = juce::jlimit (0, 1, q); }
-bool SchwanStemsProcessor::getUseCoreML() const         { const juce::ScopedLock lock (sessionLock); return useCoreML; }
-void SchwanStemsProcessor::setUseCoreML (bool b)        { const juce::ScopedLock lock (sessionLock); useCoreML = b; }
+int SchwanStemsProcessor::getCompute() const            { const juce::ScopedLock lock (sessionLock); return compute; }
+void SchwanStemsProcessor::setCompute (int c)           { const juce::ScopedLock lock (sessionLock); compute = juce::jlimit (0, 2, c); }
+bool SchwanStemsProcessor::getExtraStems() const        { const juce::ScopedLock lock (sessionLock); return extraStems; }
+void SchwanStemsProcessor::setExtraStems (bool b)       { const juce::ScopedLock lock (sessionLock); extraStems = b; }
 
 //==============================================================================
 void SchwanStemsProcessor::getStateInformation (juce::MemoryBlock& destData)
@@ -370,7 +425,8 @@ void SchwanStemsProcessor::getStateInformation (juce::MemoryBlock& destData)
         state.setProperty ("sourcePath", sourcePath, nullptr);
         state.setProperty ("stemFolder", stemFolder, nullptr);
         state.setProperty ("quality", quality, nullptr);
-        state.setProperty ("coreML", useCoreML, nullptr);
+        state.setProperty ("compute", compute, nullptr);
+        state.setProperty ("extraStems", extraStems, nullptr);
     }
 
     state.setProperty ("offsetSeconds", offsetSeconds.load(), nullptr);
@@ -394,7 +450,9 @@ void SchwanStemsProcessor::setStateInformation (const void* data, int sizeInByte
         sourcePath = state.getProperty ("sourcePath").toString();
         stemFolder = state.getProperty ("stemFolder").toString();
         quality    = juce::jlimit (0, 1, (int) state.getProperty ("quality", 1));
-        useCoreML  = (bool) state.getProperty ("coreML", false);
+        // Sessions saved by v0.1 have a plain "coreML" switch instead of "compute".
+        compute    = juce::jlimit (0, 2, (int) state.getProperty ("compute", (bool) state.getProperty ("coreML", false) ? 2 : 0));
+        extraStems = (bool) state.getProperty ("extraStems", true);
         folder = stemFolder;
     }
 

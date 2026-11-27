@@ -6,3 +6,8 @@ third_party/
 .DS_Store
 *.user
 __pycache__/
+/models/
+/checkpoints/
+/check/
+/model/
+/model-output/

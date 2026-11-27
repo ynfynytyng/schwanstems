@@ -59,8 +59,20 @@ public:
     /** 0 = Fast (25% overlap between chunks), 1 = Best (50%). */
     int getQuality() const;
     void setQuality (int);
-    bool getUseCoreML() const;
-    void setUseCoreML (bool);
+    /** What runs the models: 0 = Auto (measure once, use Core ML if it is faster), 1 = CPU, 2 = Core ML. */
+    int getCompute() const;
+    void setCompute (int);
+
+    /** Also separate synth and orchestral (needs their model files; roughly triples the time). */
+    bool getExtraStems() const;
+    void setExtraStems (bool);
+    /** How many of the extra-stem models are installed. */
+    int getNumExtraModelsInstalled() const;
+
+    /** Installs model files the user dropped on the plugin. Returns a line to show them. */
+    juce::String installModelFiles (const juce::StringArray& paths);
+    /** The last message from installModelFiles, shown until the next change of status. */
+    juce::String getNotice() const;
 
     /** Where on the host timeline the song starts, in seconds. */
     double getOffsetSeconds() const noexcept                { return offsetSeconds.load(); }
@@ -87,7 +99,7 @@ private:
     void handleAsyncUpdate() override;
     void renderSlice (juce::AudioBuffer<float>&, int start, int count, const schwan::StemSet&,
                       double startFrame, double ratio, bool playing, bool multiOut);
-    schwan::Separator::Options currentOptions() const;
+    schwan::SeparationSettings currentSettings() const;
 
     schwan::ModelSpec model;
     schwan::StemWorker worker;
@@ -101,7 +113,9 @@ private:
     mutable juce::CriticalSection sessionLock;
     juce::String sourcePath, stemFolder;
     int quality = 1;
-    bool useCoreML = false;
+    int compute = 0;
+    bool extraStems = true;
+    juce::String notice;
     juce::File pendingSource;           // waiting for the model download
     std::atomic<bool> retryPending { false };
 

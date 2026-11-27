@@ -76,12 +76,16 @@ for c in range(count):
     available = max(0, min(chunk, total - offset))
     piece[:, :available] = mix[:, offset : offset + available]
 
-    spec = np.stack([stft(piece[0]), stft(piece[1])])[None]            # [1, 2, bins, frames]
-    out_re, out_im = session.run(
-        ["out_spec_real", "out_spec_imag"],
-        {"spec_real": spec.real.astype(np.float32), "spec_imag": spec.imag.astype(np.float32)},
-    )
-    assert out_re.shape == (1, len(stems), 2, nfft // 2 + 1, frames), out_re.shape
+    if np.max(np.abs(piece)) < 1e-4:
+        # The engine does not run the network on a silent chunk; its stems are silent there.
+        out_re = out_im = np.zeros((1, len(stems), 2, nfft // 2 + 1, frames), dtype=np.float32)
+    else:
+        spec = np.stack([stft(piece[0]), stft(piece[1])])[None]        # [1, 2, bins, frames]
+        out_re, out_im = session.run(
+            ["out_spec_real", "out_spec_imag"],
+            {"spec_real": spec.real.astype(np.float32), "spec_imag": spec.imag.astype(np.float32)},
+        )
+        assert out_re.shape == (1, len(stems), 2, nfft // 2 + 1, frames), out_re.shape
 
     n = np.arange(valid)
     w = np.ones(valid)

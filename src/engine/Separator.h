@@ -45,8 +45,19 @@ public:
             so the stems always add back up to the input exactly. */
         bool exactSum = true;
 
-        /** Try Apple's Core ML backend (GPU / Neural Engine). Falls back to the CPU if it cannot load. */
+        /** Run the model through Apple's Core ML instead of on the CPU. Falls back to the CPU if
+            Core ML cannot load it; isUsingCoreML() says which one it ended up on. */
         bool useCoreML = false;
+
+        /** Which hardware Core ML may use: "CPUAndGPU", "ALL" (adds the Neural Engine),
+            "CPUAndNeuralEngine" or "CPUOnly". */
+        juce::String coreMLUnits { "CPUAndGPU" };
+
+        /** A chunk with nothing in it produces silence without running the network. */
+        bool skipSilentChunks = true;
+
+        /** Print ONNX Runtime's own log (which parts of the model each backend took, and so on). */
+        bool verbose = false;
 
         /** 0 picks a sensible number for the machine. */
         int numThreads = 0;
@@ -67,6 +78,13 @@ public:
 
     /** Which backend ended up running the model, e.g. "CPU (7 threads)". */
     juce::String getBackendDescription() const;
+    bool isUsingCoreML() const noexcept;
+
+    /** How many chunks process() will run for a signal of this length. */
+    static juce::int64 countChunks (const ModelSpec& spec, const Options& options, juce::int64 numSamples);
+
+    /** Peak level below which a chunk counts as silent. */
+    static constexpr float silenceThreshold = 1.0e-4f;
 
     /** Receives finished audio in order. `stems` has one stereo buffer per model stem, each
         holding `numSamples` samples that start at `startSample` in the input. */

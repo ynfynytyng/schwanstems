@@ -58,6 +58,8 @@ set(SCHWANSTEMS_ENGINE_SOURCES
     src/engine/AudioLoader.h
     src/engine/ModelSpec.cpp
     src/engine/ModelSpec.h
+    src/engine/Separation.cpp
+    src/engine/Separation.h
     src/engine/Separator.cpp
     src/engine/Separator.h
     src/engine/StemSet.cpp

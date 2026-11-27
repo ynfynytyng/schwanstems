@@ -16,13 +16,57 @@ namespace schwan
 
 struct Separator::Impl
 {
+    explicit Impl (const Options& o)
+        : options (o), env (o.verbose ? ORT_LOGGING_LEVEL_INFO : ORT_LOGGING_LEVEL_WARNING, "schwanstems") {}
+
     ModelSpec spec;
     Options options;
     juce::String backend;
+    bool coreML = false;
 
-    Ort::Env env { ORT_LOGGING_LEVEL_WARNING, "schwanstems" };
+    Ort::Env env;
     std::unique_ptr<Ort::Session> session;
     Ort::RunOptions runOptions;
+
+    static int chunkStep (const ModelSpec& spec, const Options& options)
+    {
+        const int valid = spec.validSamples();
+        return juce::jlimit (valid / 8, valid - 64, juce::roundToInt ((double) valid * options.stepFraction));
+    }
+
+   #if JUCE_WINDOWS
+    static std::wstring pathOf (const juce::File& file)    { return file.getFullPathName().toWideCharPointer(); }
+   #else
+    static std::string pathOf (const juce::File& file)     { return file.getFullPathName().toStdString(); }
+   #endif
+
+    /** Core ML wants every dimension fixed. If the file leaves some open (by name), this finds
+        them so they can be pinned to the sizes this model is always run with. */
+    std::vector<std::pair<std::string, int64_t>> findOpenDimensions (const juce::File& modelFile)
+    {
+        std::vector<std::pair<std::string, int64_t>> open;
+
+        Ort::SessionOptions so;
+        so.SetGraphOptimizationLevel (GraphOptimizationLevel::ORT_DISABLE_ALL);
+        Ort::Session probe (env, pathOf (modelFile).c_str(), so);
+
+        const int64_t expected[] = { 1, 2, spec.numBins(), spec.numFrames() };
+
+        for (size_t i = 0; i < probe.GetInputCount(); ++i)
+        {
+            const auto typeInfo = probe.GetInputTypeInfo (i);
+            const auto info = typeInfo.GetTensorTypeAndShapeInfo();
+            const auto dims = info.GetShape();
+            std::vector<const char*> names (dims.size(), nullptr);
+            info.GetSymbolicDimensions (names.data(), names.size());
+
+            for (size_t d = 0; d < dims.size() && d < 4; ++d)
+                if (dims[d] < 0 && names[d] != nullptr && names[d][0] != 0)
+                    open.emplace_back (names[d], expected[d]);
+        }
+
+        return open;
+    }
 
     static int pickThreadCount (int requested)
     {
@@ -56,28 +100,30 @@ struct Separator::Impl
 
         if (coreML)
         {
+            for (const auto& [name, value] : findOpenDimensions (modelFile))
+                so.AddFreeDimensionOverrideByName (name.c_str(), value);
+
+            // Core ML compiles the model the first time; keeping the result makes later loads quick.
+            const auto cache = appDataDirectory().getChildFile ("coreml-cache");
+            cache.createDirectory();
+
             std::unordered_map<std::string, std::string> providerOptions {
                 { "ModelFormat", "MLProgram" },
-                { "MLComputeUnits", "ALL" },
-                { "ModelCacheDirectory", appDataDirectory().getChildFile ("coreml-cache").getFullPathName().toStdString() }
+                { "MLComputeUnits", options.coreMLUnits.toStdString() },
+                { "RequireStaticInputShapes", "1" },
+                { "ModelCacheDirectory", cache.getFullPathName().toStdString() }
             };
-            appDataDirectory().getChildFile ("coreml-cache").createDirectory();
             so.AppendExecutionProvider ("CoreML", providerOptions);
         }
 
-       #if JUCE_WINDOWS
-        return std::make_unique<Ort::Session> (env, modelFile.getFullPathName().toWideCharPointer(), so);
-       #else
-        return std::make_unique<Ort::Session> (env, modelFile.getFullPathName().toRawUTF8(), so);
-       #endif
+        return std::make_unique<Ort::Session> (env, pathOf (modelFile).c_str(), so);
     }
 };
 
 Separator::Separator (const ModelSpec& spec, const juce::File& modelFile, const Options& options)
-    : impl (std::make_unique<Impl>())
+    : impl (std::make_unique<Impl> (options))
 {
     impl->spec = spec;
-    impl->options = options;
 
     if (! modelFile.existsAsFile())
         throw std::runtime_error (("Model file not found: " + modelFile.getFullPathName()).toStdString());
@@ -89,7 +135,8 @@ Separator::Separator (const ModelSpec& spec, const juce::File& modelFile, const 
         try
         {
             impl->session = impl->createSession (modelFile, true, threads);
-            impl->backend = "Core ML";
+            impl->backend = "Core ML (" + options.coreMLUnits + ")";
+            impl->coreML = true;
         }
         catch (const std::exception& e)
         {
@@ -116,6 +163,16 @@ Separator::~Separator() = default;
 
 const ModelSpec& Separator::getSpec() const noexcept        { return impl->spec; }
 juce::String Separator::getBackendDescription() const       { return impl->backend; }
+bool Separator::isUsingCoreML() const noexcept              { return impl->coreML; }
+
+juce::int64 Separator::countChunks (const ModelSpec& spec, const Options& options, juce::int64 numSamples)
+{
+    const int step = Impl::chunkStep (spec, options);
+    juce::int64 chunks = 1;
+    while ((chunks - 1) * (juce::int64) step + spec.validSamples() < numSamples)
+        ++chunks;
+    return chunks;
+}
 
 bool Separator::process (const juce::AudioBuffer<float>& mix, const Sink& sink, const Progress& progress)
 {
@@ -134,12 +191,9 @@ bool Separator::process (const juce::AudioBuffer<float>& mix, const Sink& sink, 
         return true;
 
     // Chunk i starts at i * step. Fades cover the region shared with the neighbouring chunk.
-    const int step = juce::jlimit (valid / 8, valid - 64, juce::roundToInt ((double) valid * impl->options.stepFraction));
+    const int step = Impl::chunkStep (spec, impl->options);
     const int fade = juce::jmin (valid - step, valid / 2);
-
-    juce::int64 numChunks = 1;
-    while ((numChunks - 1) * (juce::int64) step + valid < total)
-        ++numChunks;
+    const juce::int64 numChunks = countChunks (spec, impl->options, total);
 
     Stft stft (spec.fftSize, spec.hop, frames);
     jassert (stft.inverseLength() >= valid);
@@ -202,48 +256,24 @@ bool Separator::process (const juce::AudioBuffer<float>& mix, const Sink& sink, 
 
     for (juce::int64 c = 0; c < numChunks; ++c)
     {
+        if (stopped())
+            return false;
+
         const juce::int64 offset = c * (juce::int64) step;
         const bool first = (c == 0), last = (c == numChunks - 1);
 
         // Forward STFT of this chunk (zero-padded past the end of the song).
+        float chunkPeak = 0.0f;
         for (int ch = 0; ch < 2; ++ch)
         {
             const auto available = (int) juce::jlimit ((juce::int64) 0, (juce::int64) chunk, total - offset);
             std::copy_n (mix.getReadPointer (ch) + offset, available, chunkIn.begin());
             std::fill (chunkIn.begin() + available, chunkIn.end(), 0.0f);
+            const auto range = juce::FloatVectorOperations::findMinAndMax (chunkIn.data(), chunk);
+            chunkPeak = juce::jmax (chunkPeak, range.getEnd(), -range.getStart());
 
             stft.forward (chunkIn.data(), chunk, inRe.data() + (size_t) ch * planeSize, inIm.data() + (size_t) ch * planeSize);
         }
-
-        // Network.
-        std::vector<Ort::Value> outputs;
-        try
-        {
-            std::array<Ort::Value, 2> inputs {
-                Ort::Value::CreateTensor<float> (memInfo, inRe.data(), inRe.size(), inShape.data(), inShape.size()),
-                Ort::Value::CreateTensor<float> (memInfo, inIm.data(), inIm.size(), inShape.data(), inShape.size())
-            };
-
-            outputs = impl->session->Run (impl->runOptions, inputNames, inputs.data(), inputs.size(), outputNames, 2);
-        }
-        catch (const std::exception& e)
-        {
-            if (stopped())
-                return false;
-
-            throw std::runtime_error (std::string ("The model failed while running: ") + e.what());
-        }
-
-        for (auto& value : outputs)
-        {
-            const auto shape = value.GetTensorTypeAndShapeInfo().GetShape();
-            const std::vector<int64_t> expected { 1, numStems, 2, bins, frames };
-            if (shape != expected)
-                throw std::runtime_error ("The model returned an unexpected output shape. Is this the right model file?");
-        }
-
-        const float* outRe = outputs[0].GetTensorData<float>();
-        const float* outIm = outputs[1].GetTensorData<float>();
 
         // Crossfade weights for this chunk.
         for (int n = 0; n < valid; ++n)
@@ -258,17 +288,52 @@ bool Separator::process (const juce::AudioBuffer<float>& mix, const Sink& sink, 
             weightSum[(size_t) n] += w * w;
         }
 
-        // Inverse STFT of every stem into the running overlap-add.
-        for (int s = 0; s < numStems; ++s)
-        {
-            for (int ch = 0; ch < 2; ++ch)
-            {
-                const size_t plane = ((size_t) s * 2 + (size_t) ch) * planeSize;
-                stft.inverse (outRe + plane, outIm + plane, chunkOut.data());
+        // Nothing in this chunk: every stem is silent here, and the network can be skipped.
+        const bool silent = impl->options.skipSilentChunks && chunkPeak < silenceThreshold;
 
-                float* dest = acc[(size_t) s].getWritePointer (ch);
-                for (int n = 0; n < valid; ++n)
-                    dest[n] += chunkOut[(size_t) n] * weight[(size_t) n];
+        if (! silent)
+        {
+            std::vector<Ort::Value> outputs;
+            try
+            {
+                std::array<Ort::Value, 2> inputs {
+                    Ort::Value::CreateTensor<float> (memInfo, inRe.data(), inRe.size(), inShape.data(), inShape.size()),
+                    Ort::Value::CreateTensor<float> (memInfo, inIm.data(), inIm.size(), inShape.data(), inShape.size())
+                };
+
+                outputs = impl->session->Run (impl->runOptions, inputNames, inputs.data(), inputs.size(), outputNames, 2);
+            }
+            catch (const std::exception& e)
+            {
+                if (stopped())
+                    return false;
+
+                throw std::runtime_error (std::string ("The model failed while running: ") + e.what());
+            }
+
+            for (auto& value : outputs)
+            {
+                const auto shape = value.GetTensorTypeAndShapeInfo().GetShape();
+                const std::vector<int64_t> expected { 1, numStems, 2, bins, frames };
+                if (shape != expected)
+                    throw std::runtime_error ("The model returned an unexpected output shape. Is this the right model file?");
+            }
+
+            const float* outRe = outputs[0].GetTensorData<float>();
+            const float* outIm = outputs[1].GetTensorData<float>();
+
+            // Inverse STFT of every stem into the running overlap-add.
+            for (int s = 0; s < numStems; ++s)
+            {
+                for (int ch = 0; ch < 2; ++ch)
+                {
+                    const size_t plane = ((size_t) s * 2 + (size_t) ch) * planeSize;
+                    stft.inverse (outRe + plane, outIm + plane, chunkOut.data());
+
+                    float* dest = acc[(size_t) s].getWritePointer (ch);
+                    for (int n = 0; n < valid; ++n)
+                        dest[n] += chunkOut[(size_t) n] * weight[(size_t) n];
+                }
             }
         }
 

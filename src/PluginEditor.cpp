@@ -295,7 +295,7 @@ SchwanStemsEditor::SchwanStemsEditor (SchwanStemsProcessor& p)
     : juce::AudioProcessorEditor (&p), processor (p)
 {
     for (auto* b : std::initializer_list<juce::Button*> { &openButton, &actionButton, &playButton, &showFilesButton,
-                                                          &coreMLButton, &followHostButton, &multiOutButton })
+                                                          &extraStemsButton, &followHostButton, &multiOutButton })
     {
         styleButton (*b);
         addAndMakeVisible (*b);
@@ -339,13 +339,23 @@ SchwanStemsEditor::SchwanStemsEditor (SchwanStemsProcessor& p)
     qualityBox.onChange = [this] { processor.setQuality (qualityBox.getSelectedId() - 1); };
     addAndMakeVisible (qualityBox);
 
-    coreMLButton.setToggleState (processor.getUseCoreML(), juce::dontSendNotification);
-    coreMLButton.setTooltip ("Experimental: run the model through Apple's Core ML (GPU / Neural Engine) instead of the CPU. "
-                             "Falls back to the CPU if it cannot start.");
-    coreMLButton.onClick = [this] { processor.setUseCoreML (coreMLButton.getToggleState()); };
+    computeBox.addItem ("Auto", 1);
+    computeBox.addItem ("CPU", 2);
+    computeBox.addItem ("Core ML", 3);
+    computeBox.setSelectedId (processor.getCompute() + 1, juce::dontSendNotification);
+    computeBox.setTooltip ("What runs the models. Auto times the CPU against Core ML (the GPU) the first time a model is used, "
+                           "and uses Core ML if it is faster and gives the same result.");
+    computeBox.setColour (juce::ComboBox::backgroundColourId, colours::panelLight);
+    computeBox.setColour (juce::ComboBox::textColourId, colours::text);
+    computeBox.setColour (juce::ComboBox::outlineColourId, juce::Colours::transparentBlack);
+    computeBox.onChange = [this] { processor.setCompute (computeBox.getSelectedId() - 1); };
+    addAndMakeVisible (computeBox);
    #if ! JUCE_MAC
-    coreMLButton.setVisible (false);
+    computeBox.setVisible (false);
    #endif
+
+    extraStemsButton.setToggleState (processor.getExtraStems(), juce::dontSendNotification);
+    extraStemsButton.onClick = [this] { processor.setExtraStems (extraStemsButton.getToggleState()); };
 
     followHostButton.setTooltip ("Play in time with the host's transport");
     multiOutButton.setTooltip ("Send each stem to its own output instead of the main mix");
@@ -423,7 +433,7 @@ void SchwanStemsEditor::paint (juce::Graphics& g)
     g.setFont (font (21.0f, true));
     g.drawText ("SchwanStems", margin, 0, 150, headerHeight, juce::Justification::centredLeft);
 
-    auto nameArea = juce::Rectangle<int> (margin + 150, 0, openButton.getX() - margin - 160, headerHeight);
+    auto nameArea = juce::Rectangle<int> (margin + 150, 0, extraStemsButton.getX() - margin - 160, headerHeight);
     const auto sourceName = processor.getSourceName();
     g.setFont (font (14.0f));
     g.setColour (sourceName.isEmpty() ? colours::dim : colours::text);
@@ -466,7 +476,12 @@ void SchwanStemsEditor::resized()
     header.removeFromRight (8);
     qualityBox.setBounds (header.removeFromRight (128));
     header.removeFromRight (8);
-    coreMLButton.setBounds (header.removeFromRight (88));
+    if (computeBox.isVisible())
+    {
+        computeBox.setBounds (header.removeFromRight (96));
+        header.removeFromRight (8);
+    }
+    extraStemsButton.setBounds (header.removeFromRight (112));
 
     actionButton.setBounds (statusArea().removeFromRight (150));
 
@@ -492,19 +507,33 @@ void SchwanStemsEditor::resized()
 }
 
 //==============================================================================
+static bool allModelFiles (const juce::StringArray& files)
+{
+    for (auto& path : files)
+        if (! juce::File (path).hasFileExtension ("onnx"))
+            return false;
+
+    return ! files.isEmpty();
+}
+
 bool SchwanStemsEditor::isInterestedInFileDrag (const juce::StringArray& files)
 {
-    if (files.size() != 1)
-        return false;
+    // One song to separate, or model files to install.
+    if (allModelFiles (files))
+        return true;
 
-    return juce::File (files[0]).hasFileExtension ("wav;aif;aiff;flac;mp3;m4a;aac;ogg;caf;alac");
+    return files.size() == 1 && juce::File (files[0]).hasFileExtension ("wav;aif;aiff;flac;mp3;m4a;aac;ogg;caf;alac");
 }
 
 void SchwanStemsEditor::filesDropped (const juce::StringArray& files, int, int)
 {
     dragHover = false;
-    if (files.size() == 1)
+
+    if (allModelFiles (files))
+        processor.installModelFiles (files);
+    else if (files.size() == 1)
         processor.loadFile (juce::File (files[0]));
+
     refresh();
 }
 
@@ -571,6 +600,10 @@ void SchwanStemsEditor::updateStatus()
         text = work.message;
         isError = true;
     }
+    else if (const auto notice = processor.getNotice(); notice.isNotEmpty())
+    {
+        text = notice;      // what happened to the model files that were just dropped here
+    }
     else if (stems != nullptr)
     {
         int found = 0;
@@ -622,6 +655,15 @@ void SchwanStemsEditor::refresh()
 
     if (! offsetLabel.isBeingEdited())
         offsetLabel.setText (juce::String (processor.getOffsetSeconds(), 2) + " s", juce::dontSendNotification);
+
+    // The extra stems need their own model files.
+    const int extrasInstalled = processor.getNumExtraModelsInstalled();
+    extraStemsButton.setEnabled (extrasInstalled > 0);
+    extraStemsButton.setTooltip (extrasInstalled > 0
+        ? "Also separate synth and orchestral, taken out of what would otherwise be in Other. "
+          "Takes about three times as long. Applies to the next song you separate."
+        : "Adds synth and orchestral stems. They need two more model files: download schwanstems_synth.onnx and "
+          "schwanstems_orchestral.onnx from this project's \"models\" release on GitHub and drop them on this window.");
 
     updateStatus();
     repaint();

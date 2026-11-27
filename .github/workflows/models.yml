@@ -1,0 +1,160 @@
+name: Models
+
+# Converts the extra-stem models (synth, orchestral) into the ONNX layout the plugin runs, checks
+# them, and publishes them as the "models-v1" release of this repository.
+#
+#   1. tools/bsroformer.py (this project's own copy of the network) is checked against the
+#      published six-stem ONNX file, using the six-stem checkpoint: same weights, same numbers.
+#   2. The synth and orchestral checkpoints are converted with it.
+#   3. The command-line tool runs each converted model and is compared with the Python reference,
+#      then all three models are run together on a short clip.
+#
+# Runs on Linux (cheap), by hand or when the conversion code changes.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, extra-stems-coreml]
+    paths:
+      - tools/export_model.py
+      - tools/bsroformer.py
+      - .github/workflows/models.yml
+
+env:
+  # X-LANCE Music Source Restoration checkpoints (MIT), pinned to one revision.
+  XLANCE: https://huggingface.co/chenxie95/xlance-msr-ckpt/resolve/c275b1fda995b98fc061ce571327f91b2ca666a2
+  SYNTH_SHA256: c1f692422fd1d235b358751e8f9d712b15cc11c84c5e93356cb726c91a1f7ab0
+  ORCHESTRAL_SHA256: 4971a706c3c6ae12977ce6b984139de7ef01ab4ba4c866b6f48e189c4ac09e69
+  # The six-stem checkpoint, only used for check 1. Its original host is gone; this is a mirror.
+  SW_CHECKPOINT: https://huggingface.co/ChanTrail/BS-RoFormer/resolve/main/BS-Rofo-SW-Fixed.ckpt
+  SW_SHA256: 24e7d35ee9c64415673d3fd33e06a67cac2c103c5df6267ba1576459c775916e
+
+jobs:
+  convert:
+    name: Convert and check the extra-stem models
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # publishes the release
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install the Python tools
+        run: |
+          python3 -m pip install --quiet torch --index-url https://download.pytorch.org/whl/cpu
+          python3 -m pip install --quiet onnx onnxruntime numpy soundfile
+
+      - name: Download the checkpoints
+        run: |
+          mkdir -p checkpoints
+          fetch() {   # fetch <url> <file> <expected sha256>
+            curl -fL --retry 3 -o "checkpoints/$2" "$1"
+            local actual
+            actual="$(sha256sum "checkpoints/$2" | cut -d' ' -f1)"
+            echo "$2: $(stat -c %s "checkpoints/$2") bytes, SHA-256 $actual"
+            if [[ "$actual" != "$3" ]]; then
+              echo "::error::$2 does not match its expected checksum ($3)."
+              exit 1
+            fi
+          }
+          fetch "$XLANCE/syn_mss1.pth" syn_mss1.pth "$SYNTH_SHA256"
+          fetch "$XLANCE/orch_mss1.pth" orch_mss1.pth "$ORCHESTRAL_SHA256"
+          fetch "$SW_CHECKPOINT" sw.ckpt "$SW_SHA256"
+
+          # The six-stem ONNX file the plugin itself downloads, from the address in the source.
+          URL="$(sed -nE 's/^ *m\.url = "(.*)";/\1/p' src/engine/ModelSpec.cpp)"
+          SHA="$(sed -nE 's/^ *m\.sha256 = "(.*)";/\1/p' src/engine/ModelSpec.cpp)"
+          fetch "$URL" six_stem.onnx "$SHA"
+
+      - name: "Check 1: this project's network against the published six-stem file"
+        run: |
+          python3 tools/export_model.py --checkpoint checkpoints/sw.ckpt \
+            --stems bass,drums,other,vocals,guitar,piano --sample-rate 44100 --chunk-samples 176400 \
+            --compare-onnx checkpoints/six_stem.onnx
+
+      - name: Convert the synth model
+        run: |
+          python3 tools/export_model.py --checkpoint checkpoints/syn_mss1.pth --stems synth \
+            --sample-rate 48000 --chunk-samples 240000 --model-id xlance-synth \
+            --output models/schwanstems_synth.onnx
+
+      - name: Convert the orchestral model
+        run: |
+          python3 tools/export_model.py --checkpoint checkpoints/orch_mss1.pth --stems orchestral \
+            --sample-rate 48000 --chunk-samples 240000 --model-id xlance-orchestral \
+            --output models/schwanstems_orchestral.onnx
+
+      - name: Build the command-line tool
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libasound2-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev \
+            libxext-dev libfreetype-dev libfontconfig1-dev libgl1-mesa-dev ninja-build
+          scripts/fetch-onnxruntime.sh
+          cmake -S . -B build -G Ninja -DSCHWANSTEMS_BUILD_PLUGIN=OFF
+          cmake --build build --target schwanstems-cli
+
+      - name: Make test clips
+        run: |
+          mkdir -p check
+          python3 - <<'PY'
+          import numpy as np
+          import soundfile as sf
+
+          # A few notes with harmonics over a noise floor, so every frequency band has something in it.
+          def clip(rate, seconds, seed):
+              rng = np.random.default_rng(seed)
+              t = np.arange(int(rate * seconds)) / rate
+              out = np.zeros((2, t.size))
+              for i, f in enumerate([55.0, 220.0, 329.6, 880.0, 1760.0]):
+                  env = 0.5 + 0.5 * np.sin(2 * np.pi * (0.3 + 0.2 * i) * t + i)
+                  tone = sum(np.sin(2 * np.pi * f * h * t + i * h) / h for h in range(1, 6))
+                  out[0] += 0.06 * env * tone
+                  out[1] += 0.06 * (1 - 0.1 * i) * env * tone
+              out += 0.01 * rng.standard_normal(out.shape)
+              return out.T.astype("float32")
+
+          sf.write("check/clip48.wav", clip(48000, 7, 1), 48000, subtype="FLOAT")
+          sf.write("check/clip44.wav", clip(44100, 8, 2), 44100, subtype="FLOAT")
+          PY
+
+      - name: "Check 3a: each converted model, C++ engine against the Python reference"
+        run: |
+          CLI=build/schwanstems-cli_artefacts/Release/schwanstems-cli
+          [[ -x "$CLI" ]] || CLI=build/schwanstems-cli_artefacts/schwanstems-cli
+          for stem in synth orchestral; do
+            echo "--- $stem"
+            "$CLI" check/clip48.wav "check/$stem" --model "models/schwanstems_$stem.onnx" \
+              --stems "$stem" --rate 48000 --chunk 240000 --no-exact-sum --compute cpu | tail -n 3
+            python3 tests/reference_separate.py check/clip48.wav "models/schwanstems_$stem.onnx" "check/$stem" \
+              --stems "$stem" --chunk 240000 --no-exact-sum --tolerance 2e-3
+          done
+
+      - name: "Check 3b: all three models together"
+        run: |
+          CLI=build/schwanstems-cli_artefacts/Release/schwanstems-cli
+          [[ -x "$CLI" ]] || CLI=build/schwanstems-cli_artefacts/schwanstems-cli
+          "$CLI" check/clip44.wav check/eight --model checkpoints/six_stem.onnx \
+            --synth models/schwanstems_synth.onnx --orchestral models/schwanstems_orchestral.onnx --compute cpu
+          python3 tests/check_stems.py sum check/eight check/clip44.wav \
+            --expect vocals,drums,bass,guitar,piano,other,synth,orchestral
+
+      - name: Summary
+        run: |
+          ls -l models
+          cat models/*.json
+
+      - name: Publish the models release
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          NOTES="Model files for SchwanStems' extra stems. Download both .onnx files and drop them on the plugin window.
+
+          Converted by tools/export_model.py from the X-LANCE Music Source Restoration checkpoints syn_mss1.pth and orch_mss1.pth (MIT licence, https://github.com/ModistAndrew/xlance-msr)."
+          if gh release view models-v1 >/dev/null 2>&1; then
+            gh release upload models-v1 models/*.onnx models/*.json --clobber
+          else
+            gh release create models-v1 models/*.onnx models/*.json --title "Extra-stem models (synth, orchestral)" --notes "$NOTES"
+          fi

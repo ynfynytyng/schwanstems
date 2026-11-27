@@ -34,8 +34,8 @@ private:
     std::shared_ptr<schwan::StemSet> stems;
 
     juce::TextButton openButton { "Open..." }, actionButton, playButton { "Play" }, showFilesButton { "Show files" };
-    juce::ComboBox qualityBox;
-    juce::ToggleButton coreMLButton { "Core ML" }, followHostButton { "Follow host" }, multiOutButton { "Multi-out" };
+    juce::ComboBox qualityBox, computeBox;
+    juce::ToggleButton extraStemsButton { "Extra stems" }, followHostButton { "Follow host" }, multiOutButton { "Multi-out" };
     juce::Label offsetCaption, offsetLabel, masterCaption;
     juce::Slider masterSlider;
     std::unique_ptr<DragHandle> dragAllHandle;

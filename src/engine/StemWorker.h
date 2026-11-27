@@ -1,26 +1,12 @@
 #pragma once
 
-#include "ModelSpec.h"
-#include "Separator.h"
-#include "StemSet.h"
+#include "Separation.h"
 
 #include <atomic>
 #include <functional>
 
 namespace schwan
 {
-
-/** Where the stems for this file / model / settings combination are cached. */
-juce::File cacheFolderFor (const juce::File& source, const ModelSpec& model, const Separator::Options& options);
-
-/** Separates `source` into `outDir` (one WAV per stem plus stems.json).
-
-    `progress` gets 0..1 and a short description; return false from it to cancel.
-    Returns true on success. On failure `error` says why; if it is empty the run was cancelled. */
-bool separateFileToFolder (const juce::File& source, const juce::File& outDir, const ModelSpec& model,
-                           const juce::File& modelFile, const Separator::Options& options,
-                           const std::function<bool (double, const juce::String&)>& progress,
-                           juce::String& error, juce::String* backendUsed = nullptr);
 
 /** Background thread that separates a file (or reopens a cached result) for the plugin. */
 class StemWorker : private juce::Thread
@@ -38,12 +24,16 @@ public:
     StemWorker();
     ~StemWorker() override;
 
-    void separate (const juce::File& source, const ModelSpec& model, const Separator::Options& options);
+    void separate (const juce::File& source, const Pipeline& pipeline, const SeparationSettings& settings);
     void loadCached (const juce::File& directory);
     void cancel();
 
     bool isBusy() const                 { return isThreadRunning(); }
     Status getStatus() const;
+
+    /** After a run that was adding extra stems: the folder holding the finished six stems, if
+        that part completed. Lets a cancelled run still show something. */
+    juce::File finishedSixStemFolder() const;
 
     /** Both are called on the worker thread. */
     std::function<void (std::shared_ptr<StemSet>)> onStemsReady;
@@ -54,14 +44,19 @@ private:
     void setStatus (State, const juce::String& message, double progress);
 
     juce::File source, cachedDirectory;
-    ModelSpec model;
-    Separator::Options options;
+    Pipeline pipeline;
+    SeparationSettings settings;
 
     StopToken stopToken;
 
     mutable juce::CriticalSection statusLock;
     Status status;
+    juce::File sixStemDirectory;
 };
+
+/** Copies a model file the user supplied into the models folder, if it is one the plugin knows
+    (recognised by its file name). `message` says what was installed, or why not. */
+bool installModelFile (const juce::File& file, juce::String& message);
 
 /** Downloads a model file into the models folder. */
 class ModelDownloader : private juce::Thread

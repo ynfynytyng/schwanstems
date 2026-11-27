@@ -4,10 +4,16 @@
 //
 // The model is the stand-in built by tests/make_test_model.py --mode gains (3 stems, fft 512,
 // hop 128, chunk 16384). Its stems are the input times 0.5, 0.3 and 0.1.
+//
+//   schwanstems_tests <gains-model.onnx> <scratch folder> <one-stem-gains-model.onnx>
+//
+// With the third argument (make_test_model.py --mode gains --stems 1: one stem, half the input)
+// the extra-stem pipeline is tested as well.
 
 #include "../src/engine/Stft.h"
 #include "../src/engine/StemWorker.h"
 #include <juce_audio_formats/juce_audio_formats.h>
+#include <cstdlib>
 #include <iostream>
 
 namespace
@@ -86,6 +92,23 @@ schwan::ModelSpec testSpec()
     spec.sampleRate = 44100.0;
     spec.stems = { "bass", "other", "vocals" };     // gains 0.5, 0.3, 0.1
     return spec;
+}
+
+schwan::Pipeline testPipeline (const juce::File& modelFile)
+{
+    schwan::Pipeline pipeline;
+    pipeline.base = testSpec();
+    pipeline.base.fileOverride = modelFile;
+    return pipeline;
+}
+
+/** The numeric checks compare against exact answers, so they always run on the CPU. */
+schwan::SeparationSettings cpuOnly()
+{
+    schwan::SeparationSettings settings;
+    settings.compute = schwan::Compute::cpu;
+    settings.numThreads = 1;
+    return settings;
 }
 
 void writeWav (const juce::File& file, const juce::AudioBuffer<float>& buffer, double rate)
@@ -212,8 +235,8 @@ void testFilePipeline (const juce::File& modelFile, const juce::File& scratch)
     writeWav (input, source, 48000.0);
 
     const auto outDir = scratch.getChildFile ("stems");
-    juce::String error, backend;
-    const bool ok = schwan::separateFileToFolder (input, outDir, testSpec(), modelFile, {}, nullptr, error, &backend);
+    juce::String error;
+    const bool ok = schwan::separateFileToFolder (input, outDir, testPipeline (modelFile), cpuOnly(), nullptr, error);
     check (ok, "separation succeeded" + (error.isNotEmpty() ? " (" + error + ")" : juce::String()));
     if (! ok)
         return;
@@ -244,6 +267,198 @@ void testFilePipeline (const juce::File& modelFile, const juce::File& scratch)
         overviewPeak = juce::jmax (overviewPeak, v);
     check (overviewPeak > 0.2f && overviewPeak < 0.3f, "waveform overview is filled in");
 }
+/** A band-limited test signal (so that converting its sample rate and back loses nothing). */
+float tones (double seconds, int channel)
+{
+    static const double frequencies[] = { 110.0, 523.0, 1318.0, 3520.0, 7040.0, 11000.0 };
+    double value = 0.0;
+    for (int i = 0; i < 6; ++i)
+        value += std::sin (2.0 * juce::MathConstants<double>::pi * frequencies[i] * seconds + i + channel * 0.7) / (i + 2.0);
+    return (float) (0.5 * value);
+}
+
+void testExtraStems (const juce::File& modelFile, const juce::File& oneStemModel, const juce::File& scratch)
+{
+    std::cout << "Extra stems taken out of \"other\"" << std::endl;
+
+    const int length = 44100 * 2;
+    juce::AudioBuffer<float> song (2, length);
+    for (int ch = 0; ch < 2; ++ch)
+        for (int n = 0; n < length; ++n)
+            song.setSample (ch, n, tones (n / 44100.0, ch));
+
+    const auto input = scratch.getChildFile ("Eight.wav");
+    writeWav (input, song, 44100.0);
+
+    // Base: bass 0.5, vocals 0.1, other 0.4 of the input. Each extra model halves what it is given,
+    // so synth = 0.2, then orchestral = 0.1, leaving other = 0.1. The synth model runs at 48 kHz.
+    auto pipeline = testPipeline (modelFile);
+
+    auto synth = testSpec();
+    synth.id = "test-synth";
+    synth.stems = { "synth" };
+    synth.sampleRate = 48000.0;
+    synth.fileOverride = oneStemModel;
+
+    auto orchestral = synth;
+    orchestral.id = "test-orchestral";
+    orchestral.stems = { "orchestral" };
+    orchestral.sampleRate = 44100.0;
+
+    pipeline.extras = { synth, orchestral };
+    check (pipeline.id() == "test-gains+test-synth+test-orchestral", "pipeline id names every model");
+
+    const auto outDir = scratch.getChildFile ("eight");
+    const auto baseDir = scratch.getChildFile ("eight-base");
+    outDir.deleteRecursively();
+    baseDir.deleteRecursively();
+
+    juce::String error;
+    juce::StringArray stages;
+    double lastProgress = 0.0;
+    bool progressMonotonic = true;
+
+    const auto progress = [&] (double p, const juce::String& text)
+    {
+        progressMonotonic = progressMonotonic && p >= lastProgress - 1.0e-9 && p <= 1.0;
+        lastProgress = p;
+        stages.addIfNotAlreadyThere (text.upToFirstOccurrenceOf (" - ", false, false));
+        return true;
+    };
+
+    bool ok = schwan::separateFileToFolder (input, outDir, pipeline, cpuOnly(), progress, error, nullptr, baseDir);
+    check (ok, "separation with two extra models succeeded" + (error.isNotEmpty() ? " (" + error + ")" : juce::String()));
+    if (! ok)
+        return;
+
+    check (progressMonotonic && lastProgress == 1.0, "progress only moves forward and ends at 100%");
+    check (stages.contains ("Separating synth from the rest") && stages.contains ("Separating orchestral from the rest"),
+           "each extra model reports its own stage");
+
+    auto base = schwan::StemSet::load (baseDir, error);
+    check (base != nullptr && base->stems.size() == 3, "the base result is a complete stem folder of its own");
+
+    auto set = schwan::StemSet::load (outDir, error);
+    check (set != nullptr, "stem folder opens" + (error.isNotEmpty() ? " (" + error + ")" : juce::String()));
+    if (set == nullptr)
+        return;
+
+    juce::StringArray order;
+    for (auto& stem : set->stems)
+        order.add (stem.name);
+    check (order.joinIntoString (",") == "vocals,bass,other,synth,orchestral", "stems are ordered vocals, bass, other, synth, orchestral");
+    check (set->modelId == pipeline.id(), "the folder records which models made it");
+
+    const float expected[] = { 0.1f, 0.5f, 0.1f, 0.2f, 0.1f };
+    double worstShare = 0.0, worstSum = 0.0;
+
+    for (juce::int64 n = 0; n < set->numSamples; ++n)
+        for (int ch = 0; ch < 2; ++ch)
+        {
+            const float in = song.getSample (ch, (int) n);
+            float sum = 0.0f;
+
+            for (size_t s = 0; s < set->stems.size(); ++s)
+            {
+                const float value = set->stems[s].sample (n, ch);
+                sum += value;
+
+                // Away from the very ends, where sample-rate conversion has less to work with.
+                if (n > 400 && n < set->numSamples - 400)
+                    worstShare = juce::jmax (worstShare, (double) std::abs (value - expected[s] * in));
+            }
+
+            worstSum = juce::jmax (worstSum, (double) std::abs (sum - in));
+        }
+
+    check (worstShare < 3.0e-3, "every stem is the right share of the input, through the 48 kHz model too (worst error "
+                                    + juce::String (worstShare, 6) + ")");
+    check (worstSum < 3.0e-6, "the eight-stem result still adds up to the input (worst error " + juce::String (worstSum, 8) + ")");
+
+    check (set->stems[0].file.getFileName() == "Eight (Vocals).wav" && set->stems[3].file.getFileName() == "Eight (Synth).wav",
+           "extra stems are named like the others");
+
+    // A second run finds the six-stem result and only does the extra models.
+    stages.clear();
+    lastProgress = 0.0;
+    outDir.deleteRecursively();
+    const auto baseTime = baseDir.getChildFile ("stems.json").getLastModificationTime();
+
+    ok = schwan::separateFileToFolder (input, outDir, pipeline, cpuOnly(), progress, error, nullptr, baseDir);
+    check (ok && ! stages.contains ("Separating") && ! stages.contains ("Reading Eight.wav")
+               && baseDir.getChildFile ("stems.json").getLastModificationTime() == baseTime,
+           "a finished six-stem result is reused, not recomputed");
+    check (schwan::StemSet::load (outDir, error) != nullptr, "and the result opens again");
+}
+
+void testSilence (const juce::File& modelFile)
+{
+    std::cout << "Silent chunks" << std::endl;
+
+    // Sound only in the last third: the first chunks are silent and must come out silent.
+    const int length = 60000;
+    juce::AudioBuffer<float> mix (2, length);
+    mix.clear();
+    for (int ch = 0; ch < 2; ++ch)
+        for (int n = 40000; n < length; ++n)
+            mix.setSample (ch, n, tones (n / 44100.0, ch));
+
+    schwan::Separator::Options options;
+    options.numThreads = 1;
+    schwan::Separator separator (testSpec(), modelFile, options);
+
+    juce::AudioBuffer<float> bass (2, length);
+    separator.process (mix,
+        [&] (juce::int64 start, const std::vector<juce::AudioBuffer<float>>& stems, int count)
+        {
+            for (int ch = 0; ch < 2; ++ch)
+                bass.copyFrom (ch, (int) start, stems[0], ch, 0, count);
+        },
+        nullptr);
+
+    double worst = 0.0;
+    for (int n = 0; n < length; ++n)
+        worst = juce::jmax (worst, (double) std::abs (bass.getSample (0, n) - 0.5f * mix.getSample (0, n)));
+
+    check (bass.getMagnitude (0, 0, 20000) == 0.0f, "nothing in, nothing out");
+    check (worst < 2.0e-4, "skipping silent chunks does not disturb their neighbours (worst error " + juce::String (worst, 7) + ")");
+    check (schwan::Separator::countChunks (testSpec(), options, length) == 7, "chunk count for a 60000-sample signal");
+}
+
+void testBackendChoice (const juce::File& modelFile, const juce::File& scratch)
+{
+    std::cout << "CPU or Core ML" << std::endl;
+
+    juce::AudioBuffer<float> signal (2, 50000);
+    for (int ch = 0; ch < 2; ++ch)
+        for (int n = 0; n < signal.getNumSamples(); ++n)
+            signal.setSample (ch, n, tones (n / 44100.0, ch));
+
+    auto model = testSpec();
+    model.fileOverride = modelFile;
+
+    schwan::SeparationSettings settings;
+    settings.numThreads = 1;
+    settings.retestBackend = true;
+
+    juce::String status;
+    const auto first = schwan::chooseBackend (model, signal, settings, [&] (const juce::String& text) { status = text; return true; });
+
+   #if JUCE_MAC
+    std::cout << "        " << first.note << std::endl;
+    check (first.measured && first.cpuSeconds > 0.0 && first.note.isNotEmpty(), "both backends were timed");
+    check (! first.useCoreML || first.agreementDb >= 40.0, "Core ML is only chosen when its output matches the CPU's");
+    check (scratch.getChildFile ("backend.json").existsAsFile(), "the result is written down");
+
+    settings.retestBackend = false;
+    status.clear();
+    const auto second = schwan::chooseBackend (model, signal, settings, [&] (const juce::String& text) { status = text; return true; });
+    check (! second.measured && second.useCoreML == first.useCoreML && status.isEmpty(), "and reused the next time without testing again");
+   #else
+    juce::ignoreUnused (scratch);
+    check (! first.useCoreML && ! first.measured, "always the CPU where there is no Core ML");
+   #endif
+}
 } // namespace
 
 int main (int argc, char* argv[])
@@ -259,6 +474,10 @@ int main (int argc, char* argv[])
     const auto scratch = cwd.getChildFile (argv[2]);
     scratch.createDirectory();
 
+    // Keep anything the engine remembers (which backend is faster, compiled Core ML models)
+    // inside the scratch folder.
+    setenv ("SCHWANSTEMS_DATA_DIR", scratch.getFullPathName().toRawUTF8(), 1);
+
     try
     {
         testStft();
@@ -266,7 +485,12 @@ int main (int argc, char* argv[])
         testSeparator (modelFile, 0.75, 70001);     // quarter overlap, odd length
         testSeparator (modelFile, 0.5, 5000);       // shorter than one chunk
         testStopping (modelFile);
+        testSilence (modelFile);
         testFilePipeline (modelFile, scratch);
+        testBackendChoice (modelFile, scratch);
+
+        if (argc > 3)
+            testExtraStems (modelFile, cwd.getChildFile (argv[3]), scratch);
     }
     catch (const std::exception& e)
     {

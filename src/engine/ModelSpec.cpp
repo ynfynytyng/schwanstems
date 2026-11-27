@@ -5,6 +5,11 @@ namespace schwan
 
 juce::File appDataDirectory()
 {
+    // Tests and scripts can point the whole data folder somewhere else.
+    const auto overridden = juce::SystemStats::getEnvironmentVariable ("SCHWANSTEMS_DATA_DIR", {});
+    if (overridden.isNotEmpty())
+        return juce::File (overridden);
+
     auto base = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory);
    #if JUCE_MAC
     base = base.getChildFile ("Application Support");
@@ -17,7 +22,7 @@ juce::File cacheDirectory()   { return appDataDirectory().getChildFile ("cache")
 
 juce::File ModelSpec::localFile() const
 {
-    return modelsDirectory().getChildFile (fileName);
+    return fileOverride != juce::File() ? fileOverride : modelsDirectory().getChildFile (fileName);
 }
 
 bool ModelSpec::isInstalled() const
@@ -44,10 +49,65 @@ ModelSpec ModelSpec::bsRoformerSw6()
     return m;
 }
 
+static ModelSpec xlanceExtra (const juce::String& stem)
+{
+    // Same network as the six-stem model, trained at 48 kHz for one stem. Converted by
+    // tools/export_model.py to run on 5 second chunks.
+    ModelSpec m;
+    m.id = "xlance-" + stem;
+    m.displayName = prettyStemName (stem) + " (X-LANCE)";
+    m.fileName = "schwanstems_" + stem + ".onnx";
+    m.downloadBytes = 212LL * 1000 * 1000;
+    m.sampleRate = 48000.0;
+    m.fftSize = 2048;
+    m.hop = 512;
+    m.chunkSamples = 240000;
+    m.stems = { stem };
+    return m;
+}
+
+ModelSpec ModelSpec::synth()        { return xlanceExtra ("synth"); }
+ModelSpec ModelSpec::orchestral()   { return xlanceExtra ("orchestral"); }
+
+std::vector<ModelSpec> Pipeline::knownExtras()
+{
+    return { ModelSpec::synth(), ModelSpec::orchestral() };
+}
+
+Pipeline Pipeline::standard (bool wantExtras)
+{
+    Pipeline p;
+    p.base = ModelSpec::bsRoformerSw6();
+
+    if (wantExtras)
+        for (auto& extra : knownExtras())
+            if (extra.isInstalled())
+                p.extras.push_back (extra);
+
+    return p;
+}
+
+juce::String Pipeline::id() const
+{
+    auto text = base.id;
+    for (auto& extra : extras)
+        text << "+" << extra.id;
+    return text;
+}
+
+juce::StringArray Pipeline::stemNames() const
+{
+    auto names = base.stems;
+    for (auto& extra : extras)
+        names.addArray (extra.stems);
+    return names;
+}
+
 const juce::StringArray& preferredStemOrder()
 {
-    static const juce::StringArray order { "vocals", "drums", "bass", "guitar", "piano", "keys",
-                                           "synth", "strings", "winds", "percussion", "other" };
+    // Also the order of the plugin's stem outputs, so "other" stays on output 6 whether or not
+    // the extra stems are in use.
+    static const juce::StringArray order { "vocals", "drums", "bass", "guitar", "piano", "other", "synth", "orchestral" };
     return order;
 }
 
@@ -60,8 +120,7 @@ juce::Array<int> sortedStemIndices (const juce::StringArray& modelStems)
     const auto rank = [&] (int i)
     {
         const auto r = preferredStemOrder().indexOf (modelStems[i]);
-        // "other" always goes last; unknown names sit just before it.
-        return r < 0 ? preferredStemOrder().size() - 1 : (modelStems[i] == "other" ? preferredStemOrder().size() : r);
+        return r < 0 ? preferredStemOrder().size() : r;     // unknown names go last
     };
 
     std::stable_sort (indices.begin(), indices.end(), [&] (int a, int b) { return rank (a) < rank (b); });

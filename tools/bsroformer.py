@@ -12,6 +12,10 @@ It differs from the original in two ways, neither of which changes the result:
   * It is written with a small set of plain operations (matrix products, element-wise maths,
     reshapes) so that Core ML can take the whole graph.
 
+The Models workflow confirms this file against the published ONNX conversion of the six-stem model
+(made from the original implementation): given the six-stem checkpoint, the two agree to better
+than 120 dB in every bin but DC, which that conversion zeroes and this one leaves alone.
+
 Shapes:  spec_real, spec_imag [1, 2, bins, frames]  ->  [1, stems, 2, bins, frames] twice.
 The number of frames is fixed when the file is converted.
 """

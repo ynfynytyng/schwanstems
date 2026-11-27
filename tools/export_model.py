@@ -14,7 +14,8 @@ are loaded as plain tensors. Checks, each of which stops the conversion if it fa
 
   * the checkpoint has exactly the parameters the network expects (strict load);
   * with --compare-onnx, the network gives the same numbers as an existing ONNX file of the same
-    model (used to confirm tools/bsroformer.py against the published six-stem conversion);
+    model (used to confirm tools/bsroformer.py against the published six-stem conversion, which
+    was made from the original implementation);
   * the ONNX file it writes gives the same numbers as PyTorch.
 
 --random uses random weights instead of a checkpoint, to test the conversion itself.
@@ -42,7 +43,7 @@ p.add_argument("--sample-rate", type=int, required=True, help="sample rate the m
 p.add_argument("--chunk-samples", type=int, required=True, help="samples per chunk the plugin will feed it")
 p.add_argument("--output", help="ONNX file to write")
 p.add_argument("--compare-onnx", help="existing ONNX file of the same model (same chunk length) to compare with")
-p.add_argument("--compare-tolerance", type=float, default=2e-2, help="allowed difference relative to the peak")
+p.add_argument("--compare-tolerance", type=float, default=1e-3, help="allowed difference relative to the peak")
 p.add_argument("--opset", type=int, default=17)
 p.add_argument("--model-id", default="")
 a = p.parse_args()
@@ -99,11 +100,14 @@ def run_onnx(path):
     return session.run(["out_spec_real", "out_spec_imag"], {"spec_real": spec_real.numpy(), "spec_imag": spec_imag.numpy()})
 
 
-def compare(label, got, tolerance):
+def compare(label, got, tolerance, skip_dc=False):
     got_real, got_imag = got
-    difference = max(float(np.abs(got_real - out_real.numpy()).max()), float(np.abs(got_imag - out_imag.numpy()).max()))
-    noise = float(np.sqrt(np.mean((got_real - out_real.numpy()) ** 2)))
-    level = float(np.sqrt(np.mean(out_real.numpy() ** 2)))
+    want_real, want_imag = out_real.numpy(), out_imag.numpy()
+    if skip_dc:
+        got_real, got_imag, want_real, want_imag = (x[..., 1:, :] for x in (got_real, got_imag, want_real, want_imag))
+    difference = max(float(np.abs(got_real - want_real).max()), float(np.abs(got_imag - want_imag).max()))
+    noise = float(np.sqrt(np.mean((got_real - want_real) ** 2)))
+    level = float(np.sqrt(np.mean(want_real ** 2)))
     agreement = 20 * np.log10(level / noise) if noise > 0 and level > 0 else float("inf")
     print(f"{label}: max difference {difference:.2e} (peak {peak:.3f}), agreement {agreement:.0f} dB")
     if difference > tolerance * peak:
@@ -111,8 +115,13 @@ def compare(label, got, tolerance):
 
 
 if a.compare_onnx:
-    # The published file stores its weights in half precision, hence the looser tolerance.
-    compare(f"tools/bsroformer.py vs {Path(a.compare_onnx).name}", run_onnx(a.compare_onnx), a.compare_tolerance)
+    # The published six-stem file was converted from a version of the network that also sets the
+    # DC bin (0 Hz) of every stem to zero. This network leaves it alone, as the X-LANCE models
+    # were trained, so that one bin is left out of the comparison.
+    reference = run_onnx(a.compare_onnx)
+    dc = float(np.abs(reference[0][..., 0, :]).max())
+    print(f"{Path(a.compare_onnx).name}: largest value in the DC bin {dc:.2e}")
+    compare(f"tools/bsroformer.py vs {Path(a.compare_onnx).name}, DC bin aside", reference, a.compare_tolerance, skip_dc=True)
 
 if not a.output:
     sys.exit(0)

@@ -84,7 +84,6 @@ jobs:
         run: |
           python3 tests/diagnose_network.py checkpoints/sw.ckpt checkpoints/six_stem.onnx \
             --stems bass,drums,other,vocals,guitar,piano --chunk-samples 176400
-          # (edit this line to re-run: 2)
 
       - name: Convert the synth model
         run: |

@@ -90,7 +90,7 @@ With **Extra stems** on, the plugin first makes the six stems, then runs the syn
 
 ## Speed
 
-The models are large, and on the CPU they are slow. The only measurement so far is from GitHub's hosted Mac runner (a small virtual machine, two threads): about 40 seconds per 4-second chunk for the six-stem model. A real Mac will be several times faster, but a song still takes minutes, and eight stems three times as long as six. Passages that are silent are skipped.
+The models are large, and on the CPU they are slow. The only measurements so far are from GitHub's hosted Mac runner (a small virtual machine: two threads, 7 GB of memory, no real GPU): about 40 seconds per 4-second chunk for the six-stem model, and about 17 seconds per 5-second chunk for one of the extra-stem models. A real Mac will be several times faster, but a song still takes minutes, and eight stems three times as long as six. Passages that are silent are skipped.
 
 **Compute** chooses what runs the models:
 
@@ -98,7 +98,7 @@ The models are large, and on the CPU they are slow. The only measurement so far 
 - **Core ML**: Apple's framework, which can use the GPU. Potentially much faster, but **not yet tried on a real Mac**. Loading a model into Core ML for the first time can take minutes and cannot be cancelled.
 - **Auto** (the default): Core ML for the models where the speed test found it faster and just as accurate, the CPU otherwise. Until you have run the speed test, that means the CPU.
 
-Core ML needs the model in a shape it can take whole. The files in the `models-v1` release are made that way: Core ML takes one of them as a single piece (1,575 of its 1,577 operations) and its output matches the CPU's to 127 dB, checked on the hosted Mac runner with a small network of the same structure. The six-stem file the plugin downloads by itself is different: Core ML splits it into 174 pieces and did not finish loading it in 25 minutes on that runner. So **for Core ML, install `schwanstems_six_stems.onnx`** from the release.
+Core ML needs the model in a shape it can take whole. The files in the `models-v1` release are made that way. On the hosted Mac runner, with a full-size network converted the same way (random weights), Core ML took it as a single piece (2,755 of its 2,757 operations), loaded it in about a minute and a half, matched the CPU's output to 121 dB, and ran a chunk in 12.5 seconds against the CPU's 16.8, without a real GPU to help. The six-stem file the plugin downloads by itself is different: Core ML splits it into 174 pieces and did not finish loading it in 25 minutes on that runner. So **for Core ML, install `schwanstems_six_stems.onnx`** from the release.
 
 ### The speed test
 

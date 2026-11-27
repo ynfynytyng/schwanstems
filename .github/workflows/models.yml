@@ -17,7 +17,7 @@ name: Models
 on:
   workflow_dispatch:
   push:
-    branches: [main, extra-stems-coreml]
+    branches: [main]
     paths:
       - tools/export_model.py
       - tools/bsroformer.py

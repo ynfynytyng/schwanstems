@@ -2,7 +2,7 @@
 
 A stem separator that lives inside your DAW. Drop a song on it and it splits the song into **vocals, drums, bass, guitar, piano and everything else**, then plays the stems back in time with the host on **eight separate stereo outputs**, or lets you drag them straight into tracks as audio files.
 
-It is an instrument plugin (VST3 and AU) for **Apple Silicon Macs, macOS 13.3 or later**.
+It is an instrument plugin (VST3 and AU) for **Apple Silicon Macs, macOS 14 or later**.
 
 **Where it stands (v0.1):** six stems, from the open BS-RoFormer "SW" model. The plugin already has eight stem outputs; outputs 7 and 8 are waiting for a second model (see [What's next](#whats-next)). Separation is done once per song, in the background, not live on incoming audio.
 
@@ -101,7 +101,7 @@ The `Build` workflow runs three sets of checks on every push, using small stand-
 - **Plugin tests** (`tests/PluginTests.cpp`): drives the processor like a host and checks every bus: transport sync, Multi-out routing, mute / solo / level, start offset, the preview transport, 48 kHz hosts, and saving and restoring a session. Also writes a picture of the editor (`editor.png` in the run's `test-output` artifact).
 - **Reference check** (`tests/run_reference_check.sh`): the C++ engine against an independent NumPy implementation of the whole pipeline.
 
-The separate **Model check** workflow downloads the real model on a Mac runner, verifies the checksum, compares the engine with the Python reference on the real network, and prints how long a 20 second clip takes. It runs when `ModelSpec.cpp` changes, or by hand from the Actions tab.
+The separate **Model check** workflow downloads the real model on a Mac runner, verifies the checksum, compares the engine with the Python reference on the real network, and prints how long a 20 second clip takes. It runs when `ModelSpec.cpp` or the ONNX Runtime version changes, or by hand from the Actions tab.
 
 ## Building locally
 

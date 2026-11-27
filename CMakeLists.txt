@@ -1,8 +1,8 @@
 cmake_minimum_required(VERSION 3.22)
 
 # Apple Silicon only: the separation model is far too slow to be useful on Intel Macs, and
-# ONNX Runtime needs macOS 13.3 or later.
-set(CMAKE_OSX_DEPLOYMENT_TARGET "13.3" CACHE STRING "Minimum macOS version")
+# the ONNX Runtime builds need macOS 14 or later.
+set(CMAKE_OSX_DEPLOYMENT_TARGET "14.0" CACHE STRING "Minimum macOS version")
 set(CMAKE_OSX_ARCHITECTURES "arm64" CACHE STRING "macOS architectures")
 
 project(SchwanStems VERSION 0.1.0 LANGUAGES C CXX)

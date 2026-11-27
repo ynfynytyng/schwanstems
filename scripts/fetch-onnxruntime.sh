@@ -8,7 +8,7 @@
 #   ONNXRUNTIME_VERSION   release to fetch (default below)
 set -euo pipefail
 
-VERSION="${ONNXRUNTIME_VERSION:-1.32.0}"
+VERSION="${ONNXRUNTIME_VERSION:-1.31.1}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DEST="$ROOT/third_party/onnxruntime"
 

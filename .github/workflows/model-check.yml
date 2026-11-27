@@ -4,13 +4,14 @@ name: Model check
 # confirms the download address and checksum in src/engine/ModelSpec.cpp, that the C++ engine
 # agrees with the Python reference on the real network, and how fast it runs.
 #
-# Runs by hand, and whenever the model definition (or this file) changes.
+# Runs by hand, and whenever the model definition, the ONNX Runtime version or this file changes.
 on:
   workflow_dispatch:
   push:
     branches: [main]
     paths:
       - src/engine/ModelSpec.cpp
+      - scripts/fetch-onnxruntime.sh
       - .github/workflows/model-check.yml
 
 jobs:

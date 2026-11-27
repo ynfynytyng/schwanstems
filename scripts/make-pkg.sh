@@ -104,7 +104,7 @@ SchwanStems $VERSION
 
 Splits a song into stems (vocals, drums, bass, guitar, piano and everything else) and plays them back in time with your DAW, one stereo output per stem.
 
-For Apple Silicon Macs running macOS 13.3 or later.
+For Apple Silicon Macs running macOS 14 or later.
 
 Choose VST3 (Ableton Live and most hosts), Audio Unit (Logic, GarageBand), or both on the next page. Rescan plugins in your DAW afterwards.
 
@@ -121,7 +121,7 @@ cat > "$WORK/distribution.xml" <<DISTRIBUTION
     <options customize="always" require-scripts="false" hostArchitectures="arm64"/>
     <volume-check>
         <allowed-os-versions>
-            <os-version min="13.3"/>
+            <os-version min="14.0"/>
         </allowed-os-versions>
     </volume-check>
     <welcome file="welcome.txt"/>

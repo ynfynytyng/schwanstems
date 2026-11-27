@@ -1,0 +1,107 @@
+name: Model check
+
+# Downloads the real separation model and runs it through the engine on a Mac runner:
+# confirms the download address and checksum in src/engine/ModelSpec.cpp, that the C++ engine
+# agrees with the Python reference on the real network, and how fast it runs.
+#
+# Runs by hand, and whenever the model definition (or this file) changes.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - src/engine/ModelSpec.cpp
+      - .github/workflows/model-check.yml
+
+jobs:
+  model:
+    name: Real model on Apple Silicon
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache JUCE
+        uses: actions/cache@v4
+        with:
+          path: build/_deps
+          key: juce-${{ runner.os }}-${{ hashFiles('CMakeLists.txt') }}
+
+      - name: Read the model definition
+        id: spec
+        run: |
+          URL="$(sed -nE 's/^ *m\.url = "(.*)";/\1/p' src/engine/ModelSpec.cpp)"
+          SHA="$(sed -nE 's/^ *m\.sha256 = "(.*)";/\1/p' src/engine/ModelSpec.cpp)"
+          echo "url=$URL" >> "$GITHUB_OUTPUT"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "Model: $URL"
+          echo "Expected SHA-256: $SHA"
+
+      - name: Cache the model
+        uses: actions/cache@v4
+        with:
+          path: model
+          key: model-${{ steps.spec.outputs.sha }}
+
+      - name: Download the model
+        run: |
+          mkdir -p model
+          if [[ ! -f model/model.onnx ]]; then
+            curl -fL --retry 3 -o model/model.onnx "${{ steps.spec.outputs.url }}"
+          fi
+          ls -l model
+          ACTUAL="$(shasum -a 256 model/model.onnx | cut -d' ' -f1)"
+          echo "Actual SHA-256: $ACTUAL"
+          if [[ "$ACTUAL" != "${{ steps.spec.outputs.sha }}" ]]; then
+            echo "::error::The checksum in ModelSpec.cpp does not match the file at that address."
+            exit 1
+          fi
+
+      - name: Fetch ONNX Runtime
+        run: scripts/fetch-onnxruntime.sh
+
+      - name: Build the command-line tool
+        run: |
+          cmake -S . -B build -G Xcode -DSCHWANSTEMS_BUILD_PLUGIN=OFF
+          cmake --build build --config Release --target schwanstems-cli --parallel
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install the Python test tools
+        run: python3 -m pip install --quiet onnx onnxruntime numpy soundfile
+
+      - name: Make a 20 second test clip
+        run: |
+          mkdir -p model-output
+          python3 - <<'PY'
+          import numpy as np
+          import soundfile as sf
+
+          rate, seconds = 44100, 20
+          t = np.arange(rate * seconds) / rate
+          rng = np.random.default_rng(1)
+          bass = 0.3 * np.sin(2 * np.pi * 55 * t) * (0.6 + 0.4 * np.sign(np.sin(2 * np.pi * 2 * t)))
+          lead = 0.2 * np.sin(2 * np.pi * 440 * t + 3 * np.sin(2 * np.pi * 5 * t))
+          hats = 0.1 * rng.standard_normal(t.size) * (np.mod(t * 8, 1) < 0.08)
+          left, right = bass + lead + hats, bass + 0.7 * lead + 1.2 * hats
+          sf.write("model-output/clip.wav", np.stack([left, right], 1).astype("float32"), rate, subtype="PCM_24")
+          PY
+
+      - name: Separate on the CPU
+        run: |
+          /usr/bin/time -l build/schwanstems-cli_artefacts/Release/schwanstems-cli \
+            model-output/clip.wav model-output/cpu --model model/model.onnx
+
+      - name: Compare with the Python reference
+        run: |
+          python3 tests/reference_separate.py model-output/clip.wav model/model.onnx model-output/cpu \
+            --stems bass,drums,other,vocals,guitar,piano --tolerance 2e-3
+
+      - name: Separate with Core ML (experimental)
+        continue-on-error: true
+        run: |
+          /usr/bin/time -l build/schwanstems-cli_artefacts/Release/schwanstems-cli \
+            model-output/clip.wav model-output/coreml --model model/model.onnx --coreml
+          python3 tests/reference_separate.py model-output/clip.wav model/model.onnx model-output/coreml \
+            --stems bass,drums,other,vocals,guitar,piano --tolerance 2e-2

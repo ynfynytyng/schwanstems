@@ -1,0 +1,113 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  macos:
+    name: macOS installer (Apple Silicon VST3 + AU)
+    runs-on: macos-latest
+    permissions:
+      contents: write   # lets a tag push publish a release
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache JUCE
+        uses: actions/cache@v4
+        with:
+          path: build/_deps
+          key: juce-${{ runner.os }}-${{ hashFiles('CMakeLists.txt') }}
+
+      - name: Fetch ONNX Runtime
+        run: scripts/fetch-onnxruntime.sh
+
+      - name: Configure
+        run: cmake -S . -B build -G Xcode -DSCHWANSTEMS_BUILD_TESTS=ON
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install the Python test tools
+        run: python3 -m pip install --quiet onnx onnxruntime numpy soundfile
+
+      - name: Engine tests
+        run: |
+          mkdir -p test-output
+          python3 tests/make_test_model.py test-output/gains.onnx --mode gains
+          build/schwanstems_tests_artefacts/Release/schwanstems_tests test-output/gains.onnx test-output/engine
+
+      - name: Plugin tests
+        run: |
+          build/schwanstems_plugin_tests_artefacts/Release/schwanstems_plugin_tests \
+            test-output/gains.onnx test-output/plugin test-output/editor.png
+
+      - name: Compare the engine with the Python reference
+        run: tests/run_reference_check.sh build/schwanstems-cli_artefacts/Release/schwanstems-cli test-output/reference
+
+      - name: Build installer
+        run: |
+          # A tag such as v0.2.0 names the installer; otherwise the CMake project version is used.
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            export VERSION="${GITHUB_REF_NAME#v}"
+          fi
+          scripts/make-pkg.sh build
+          ls -lh dist
+
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: SchwanStems-macOS-installer
+          path: dist/*.pkg
+          if-no-files-found: error
+
+      - name: Test-install the package
+        run: |
+          sudo installer -pkg dist/*.pkg -target /
+          VST3="/Library/Audio/Plug-Ins/VST3/SchwanStems.vst3"
+          AU="/Library/Audio/Plug-Ins/Components/SchwanStems.component"
+          ls -d "$VST3" "$AU"
+          ls -lh "$VST3/Contents/Frameworks" "$AU/Contents/Frameworks"
+          lipo -archs "$VST3/Contents/MacOS/SchwanStems"
+          # The plugin must look for ONNX Runtime inside its own bundle.
+          otool -L "$VST3/Contents/MacOS/SchwanStems" | grep "@rpath/libonnxruntime.dylib"
+          otool -l "$VST3/Contents/MacOS/SchwanStems" | grep -A2 LC_RPATH | grep "@loader_path/../Frameworks"
+          codesign --verify --deep --verbose=2 "$VST3"
+          codesign --verify --deep --verbose=2 "$AU"
+
+      # The two validation steps report problems without blocking the installer:
+      # hosted runners have no audio hardware and can fail for reasons unrelated to the plugin.
+      - name: Validate the Audio Unit (auval)
+        continue-on-error: true
+        run: |
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          auval -v aumu Swst Ynfy
+
+      - name: Validate the VST3 (pluginval)
+        continue-on-error: true
+        run: |
+          curl -sSL -o pluginval.zip https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_macOS.zip
+          unzip -q pluginval.zip
+          pluginval.app/Contents/MacOS/pluginval --strictness-level 5 --validate-in-process \
+            --validate "/Library/Audio/Plug-Ins/VST3/SchwanStems.vst3"
+
+      - name: Upload test output
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-output
+          path: test-output/editor.png
+          if-no-files-found: ignore
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/*.pkg --title "SchwanStems $GITHUB_REF_NAME" --generate-notes

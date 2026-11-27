@@ -1,0 +1,8 @@
+build/
+cmake-build-*/
+dist/
+test-output/
+third_party/
+.DS_Store
+*.user
+__pycache__/

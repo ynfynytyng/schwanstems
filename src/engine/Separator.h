@@ -51,6 +51,10 @@ public:
         /** 0 picks a sensible number for the machine. */
         int numThreads = 0;
 
+        /** ONNX Runtime keeps freed memory for reuse, which is faster but holds on to more of it.
+            Turn off to trade some speed for a smaller footprint. */
+        bool useMemoryArena = true;
+
         /** Optional. Must outlive the Separator. */
         StopToken* stopToken = nullptr;
     };

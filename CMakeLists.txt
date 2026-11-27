@@ -71,8 +71,7 @@ function(schwanstems_configure target)
     target_compile_definitions(${target} PUBLIC
         JUCE_WEB_BROWSER=0
         JUCE_USE_CURL=0
-        JUCE_VST3_CAN_REPLACE_VST2=0
-        JUCE_DISPLAY_SPLASH_SCREEN=0)
+        JUCE_VST3_CAN_REPLACE_VST2=0)
     target_link_libraries(${target}
         PRIVATE
             juce::juce_audio_formats
@@ -132,13 +131,11 @@ if(SCHWANSTEMS_BUILD_PLUGIN)
     endif()
 endif()
 
-# Command-line tools find ONNX Runtime where it was fetched to, rather than inside a bundle.
+# Command-line tools find ONNX Runtime where it was fetched to (CMake adds that folder to their
+# run path), rather than inside a bundle.
 function(schwanstems_console_app target)
     juce_add_console_app(${target} PRODUCT_NAME "${target}")
     schwanstems_configure(${target})
-    if(APPLE)
-        target_link_options(${target} PRIVATE "-Wl,-rpath,${SCHWANSTEMS_ONNXRUNTIME_ROOT}/lib")
-    endif()
 endfunction()
 
 # --- Command-line separator -----------------------------------------------------

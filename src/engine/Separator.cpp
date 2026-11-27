@@ -7,6 +7,10 @@
 #include <string>
 #include <unordered_map>
 
+#if JUCE_MAC
+ #include <sys/sysctl.h>
+#endif
+
 namespace schwan
 {
 
@@ -25,13 +29,27 @@ struct Separator::Impl
         if (requested > 0)
             return requested;
 
+        int cores = juce::SystemStats::getNumPhysicalCpus();
+
+       #if JUCE_MAC
+        // On Apple Silicon only the performance cores are worth using: a thread parked on an
+        // efficiency core holds everything else up.
+        int performanceCores = 0;
+        size_t size = sizeof (performanceCores);
+        if (sysctlbyname ("hw.perflevel0.physicalcpu", &performanceCores, &size, nullptr, 0) == 0 && performanceCores > 0)
+            cores = performanceCores;
+       #endif
+
         // Leave a core for the host's audio thread.
-        return juce::jmax (1, juce::SystemStats::getNumPhysicalCpus() - 1);
+        return juce::jmax (1, cores - 1);
     }
 
     std::unique_ptr<Ort::Session> createSession (const juce::File& modelFile, bool coreML, int threads)
     {
         Ort::SessionOptions so;
+        if (! options.useMemoryArena)
+            so.DisableCpuMemArena();
+
         so.SetIntraOpNumThreads (threads);
         so.SetInterOpNumThreads (1);
         so.SetGraphOptimizationLevel (GraphOptimizationLevel::ORT_ENABLE_ALL);

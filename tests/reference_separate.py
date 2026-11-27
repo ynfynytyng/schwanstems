@@ -112,7 +112,10 @@ for entry in index["stems"]:
     diff = float(np.max(np.abs(got - want)))
     scale = float(np.max(np.abs(want))) or 1.0
     worst = max(worst, diff)
-    print(f"{entry['name']:>8}: max difference {diff:.2e} (peak {scale:.3f})")
+    noise = float(np.sqrt(np.mean((got - want) ** 2)))
+    level = float(np.sqrt(np.mean(want**2)))
+    match = "" if noise == 0 or level == 0 else f", agreement {20 * np.log10(level / noise):.0f} dB"
+    print(f"{entry['name']:>8}: max difference {diff:.2e} (peak {scale:.3f}{match})")
 
 if worst > a.tolerance:
     sys.exit(f"FAILED: the C++ engine differs from the reference by {worst:.2e}")

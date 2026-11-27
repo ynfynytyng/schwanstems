@@ -4,9 +4,17 @@ name: Model check
 # confirms the download address and checksum in src/engine/ModelSpec.cpp, that the C++ engine
 # agrees with the Python reference on the real network, and how fast it runs.
 #
+# The model is slow on a hosted runner (a few minutes for the 8 second clip), so this is kept
+# out of the normal build.
+#
 # Runs by hand, and whenever the model definition, the ONNX Runtime version or this file changes.
 on:
   workflow_dispatch:
+    inputs:
+      coreml:
+        description: Also try the Core ML backend
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths:
@@ -72,21 +80,25 @@ jobs:
       - name: Install the Python test tools
         run: python3 -m pip install --quiet onnx onnxruntime numpy soundfile
 
-      - name: Make a 20 second test clip
+      # Every frequency band needs something in it. The network normalises each band, so in a
+      # band that is digitally silent it would be reading rounding noise, and the C++ and Python
+      # versions round differently. Real recordings always have a noise floor; this adds one.
+      - name: Make an 8 second test clip
         run: |
           mkdir -p model-output
           python3 - <<'PY'
           import numpy as np
           import soundfile as sf
 
-          rate, seconds = 44100, 20
+          rate, seconds = 44100, 8
           t = np.arange(rate * seconds) / rate
           rng = np.random.default_rng(1)
-          bass = 0.3 * np.sin(2 * np.pi * 55 * t) * (0.6 + 0.4 * np.sign(np.sin(2 * np.pi * 2 * t)))
+          bass = 0.3 * np.sin(2 * np.pi * 55 * t) * (0.6 + 0.4 * np.sin(2 * np.pi * 2 * t))
           lead = 0.2 * np.sin(2 * np.pi * 440 * t + 3 * np.sin(2 * np.pi * 5 * t))
           hats = 0.1 * rng.standard_normal(t.size) * (np.mod(t * 8, 1) < 0.08)
-          left, right = bass + lead + hats, bass + 0.7 * lead + 1.2 * hats
-          sf.write("model-output/clip.wav", np.stack([left, right], 1).astype("float32"), rate, subtype="PCM_24")
+          floor = 0.002 * rng.standard_normal((2, t.size))
+          left, right = bass + lead + hats + floor[0], bass + 0.7 * lead + 1.2 * hats + floor[1]
+          sf.write("model-output/clip.wav", np.stack([left, right], 1).astype("float32"), rate, subtype="FLOAT")
           PY
 
       - name: Separate on the CPU
@@ -100,6 +112,7 @@ jobs:
             --stems bass,drums,other,vocals,guitar,piano --tolerance 2e-3
 
       - name: Separate with Core ML (experimental)
+        if: ${{ inputs.coreml }}
         continue-on-error: true
         run: |
           /usr/bin/time -l build/schwanstems-cli_artefacts/Release/schwanstems-cli \

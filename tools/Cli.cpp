@@ -46,11 +46,12 @@ int main (int argc, char* argv[])
     if (take ("--threads", value))  options.numThreads = value.getIntValue();
     if (flag ("--no-exact-sum"))    options.exactSum = false;
     if (flag ("--coreml"))          options.useCoreML = true;
+    if (flag ("--no-arena"))        options.useMemoryArena = false;
 
     if (args.size() != 2)
     {
         std::cerr << "usage: schwanstems-cli <audio file> <output folder> [--model file.onnx] [--step 0.5]\n"
-                     "                       [--coreml] [--threads n] [--no-exact-sum]\n"
+                     "                       [--coreml] [--threads n] [--no-arena] [--no-exact-sum]\n"
                      "                       [--stems a,b,c --fft n --hop n --chunk n --rate hz]\n";
         return 2;
     }

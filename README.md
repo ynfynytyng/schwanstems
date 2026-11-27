@@ -101,7 +101,7 @@ The `Build` workflow runs three sets of checks on every push, using small stand-
 - **Plugin tests** (`tests/PluginTests.cpp`): drives the processor like a host and checks every bus: transport sync, Multi-out routing, mute / solo / level, start offset, the preview transport, 48 kHz hosts, and saving and restoring a session. Also writes a picture of the editor (`editor.png` in the run's `test-output` artifact).
 - **Reference check** (`tests/run_reference_check.sh`): the C++ engine against an independent NumPy implementation of the whole pipeline.
 
-The separate **Model check** workflow downloads the real model on a Mac runner, verifies the checksum, compares the engine with the Python reference on the real network, and prints how long a 20 second clip takes. It runs when `ModelSpec.cpp` or the ONNX Runtime version changes, or by hand from the Actions tab.
+The separate **Model check** workflow downloads the real model on a Mac runner, verifies the checksum, compares the engine with the Python reference on the real network, and prints how long an 8 second clip takes. It runs when `ModelSpec.cpp` or the ONNX Runtime version changes, or by hand from the Actions tab.
 
 ## Building locally
 

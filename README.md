@@ -7,7 +7,7 @@ It is an instrument plugin (VST3 and AU) for **Apple Silicon Macs, macOS 14 or l
 **Where it stands (v0.2):**
 
 - Six stems (vocals, drums, bass, guitar, piano, other) work out of the box, from the open BS-RoFormer "SW" model.
-- Synth and orchestral are added by two more models that you install once (see [The extra stems](#the-extra-stems)).
+- Synth and orchestral are added by two more models that you install once (see [More model files](#more-model-files)).
 - It is slow: separation runs on the CPU unless a speed test has shown Core ML to be faster on your Mac (see [Speed](#speed)). Expect many minutes per song.
 - Separation is done once per song, in the background, not live on incoming audio.
 
@@ -30,15 +30,19 @@ The plugin does not ship with the separation model. The first time you open it, 
 
 The download is pinned to one revision of the file and checked against its SHA-256. After that the plugin never needs the network. Keep a copy of the file: the account that first hosted these weights has already disappeared from Hugging Face once.
 
-### The extra stems
+### More model files
 
-Synth and orchestral come from two more model files, about 210 MB each:
+This repository's **Releases** page has a release called **Model files** (`models-v1`) with three more files. Download the ones you want and drop them on the plugin window; it copies them into the models folder.
 
-1. Open this repository's **Releases** page and find **Extra-stem models** (`models-v1`).
-2. Download `schwanstems_synth.onnx` and `schwanstems_orchestral.onnx`.
-3. Drop both files on the plugin window. It copies them into the models folder and the **Extra stems** switch becomes available.
+| File | Size | What it adds |
+| --- | --- | --- |
+| `schwanstems_synth.onnx` | 212 MB | the synth stem |
+| `schwanstems_orchestral.onnx` | 212 MB | the orchestral stem |
+| `schwanstems_six_stems.onnx` | about 700 MB | the same six-stem model as the main download, in a form Core ML can run (see [Speed](#speed)). Used instead of the main download when it is installed. |
 
-They are produced by this repository's `Models` workflow, which converts the X-LANCE Music Source Restoration checkpoints (see [The models and their licences](#the-models-and-their-licences)).
+With either of the first two installed, the **Extra stems** switch becomes available.
+
+All three are produced by this repository's `Models` workflow (see [The models and their licences](#the-models-and-their-licences)).
 
 ## Using it in Live
 
@@ -91,8 +95,10 @@ The models are large, and on the CPU they are slow. The only measurement so far 
 **Compute** chooses what runs the models:
 
 - **CPU**: always works.
-- **Core ML**: Apple's framework, which can use the GPU. Potentially much faster, but **not yet tried on a real Mac**: on the hosted runner the Core ML test of the six-stem model did not finish in 25 minutes. Loading a model into Core ML for the first time can take minutes and cannot be cancelled.
+- **Core ML**: Apple's framework, which can use the GPU. Potentially much faster, but **not yet tried on a real Mac**. Loading a model into Core ML for the first time can take minutes and cannot be cancelled.
 - **Auto** (the default): Core ML for the models where the speed test found it faster and just as accurate, the CPU otherwise. Until you have run the speed test, that means the CPU.
+
+Core ML needs the model in a shape it can take whole. The files in the `models-v1` release are made that way: Core ML takes one of them as a single piece (1,575 of its 1,577 operations) and its output matches the CPU's to 127 dB, checked on the hosted Mac runner with a small network of the same structure. The six-stem file the plugin downloads by itself is different: Core ML splits it into 174 pieces and did not finish loading it in 25 minutes on that runner. So **for Core ML, install `schwanstems_six_stems.onnx`** from the release.
 
 ### The speed test
 
@@ -151,7 +157,7 @@ schwanstems-cli --benchmark                            # the speed test
 
 All of this is fine for personal use. Sort out the licensing, or train or license models, before selling anything built on this.
 
-**How the extra models are converted.** Nothing from the X-LANCE code base is run. `tools/bsroformer.py` is this project's own write-up of the network, and only the weights are read from the checkpoints. The `Models` workflow proves the write-up is right before using it: loaded with the six-stem checkpoint, it reproduces the published six-stem ONNX file (which was converted from the original implementation) to about 128 dB in every frequency bin except DC, which that file sets to zero.
+**How the release files are converted.** Nothing from the original code bases is run. `tools/bsroformer.py` is this project's own write-up of the network, and only the weights are read from the checkpoints. The `Models` workflow proves the write-up is right before using it: loaded with the six-stem checkpoint, it reproduces the published six-stem ONNX file (which was converted from the original implementation) to about 128 dB. `schwanstems_six_stems.onnx` is that same checkpoint converted this way, and the workflow also checks that its stems match the published file's.
 
 ## Tests
 
@@ -161,10 +167,10 @@ The `Build` workflow runs three sets of checks on every push, using small stand-
 - **Plugin tests** (`tests/PluginTests.cpp`): drives the processor like a host and checks every bus: transport sync, Multi-out routing, mute / solo / level, start offset, the preview transport, 48 kHz hosts, saving and restoring a session, installing dropped model files, and extra stems on their own outputs. Also writes a picture of the editor (`editor.png` in the run's `test-output` artifact).
 - **Reference check** (`tests/run_reference_check.sh`): the C++ engine against an independent NumPy implementation of the whole pipeline.
 
-Two more workflows deal with the real models. Both run when their inputs change, or by hand from the Actions tab.
+Two more workflows deal with the real models. Both can be run by hand from the Actions tab.
 
-- **Models** (Linux): checks `tools/bsroformer.py` against the published six-stem file, converts the synth and orchestral checkpoints, checks each converted file against PyTorch and the C++ engine against the Python reference on it, runs all three models together on a clip (eight stems that add up to the input), and publishes the two files as the `models-v1` release.
-- **Model check** (Mac): downloads the six-stem model, verifies its checksum, and compares the C++ engine with the Python reference on it. It also checks Core ML on a small network of the same structure, and tries Core ML on the real model with a time limit.
+- **Models** (Linux, runs when the conversion code changes): checks `tools/bsroformer.py` against the published six-stem file, converts the six-stem, synth and orchestral checkpoints, checks each converted file against PyTorch and through the C++ engine, runs all three together on a clip (eight stems that add up to the input), and publishes the files as the `models-v1` release.
+- **Model check** (Mac, by hand only: about 20 minutes of runner time): downloads the published six-stem model, verifies its checksum, and compares the C++ engine with the Python reference on it. It also checks Core ML on a small network of the same structure, and tries Core ML with a time limit on a full-size network and on the published file.
 
 ## Building locally
 
@@ -196,6 +202,6 @@ python3 tools/export_model.py --checkpoint syn_mss1.pth --stems synth \
 ## What's next
 
 - **Core ML numbers from a real Mac.** Everything about Core ML here is untested on real hardware. The speed test above is how to find out; its output decides whether Core ML becomes the default.
-- **A longer-context conversion of the six-stem model.** The published file is fixed at 4 second chunks. Now that `tools/bsroformer.py` is known to reproduce it, the same network can be converted at a longer chunk length, which should improve quality at the cost of speed and memory.
+- **A longer-context conversion of the six-stem model.** Both six-stem files work on 4 second chunks. The same network can be converted at a longer chunk length with `tools/export_model.py`, which should improve quality at the cost of speed and memory.
 - **A speed-test button in the plugin**, running the command-line tool in the background.
 - **Capture from a track**, as an alternative to dropping a file.

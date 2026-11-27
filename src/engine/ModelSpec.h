@@ -25,6 +25,10 @@ struct ModelSpec
     juce::int64 downloadBytes = 0;  // approximate, for the UI
     juce::File fileOverride;        // use this file instead of the one in the models folder
 
+    /** Another file for the same model, used in preference to `fileName` when it is installed.
+        For the six-stem model this is the project's own conversion, which Core ML can run. */
+    juce::String preferredFileName;
+
     double sampleRate = 44100.0;
     int fftSize = 2048;
     int hop = 512;

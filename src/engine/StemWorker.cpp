@@ -154,7 +154,13 @@ bool installModelFile (const juce::File& file, juce::String& message)
 
     for (auto& model : known)
     {
-        if (! file.getFileName().equalsIgnoreCase (model.fileName))
+        // A model can come as either of two files (see ModelSpec::preferredFileName).
+        juce::String installedName;
+        for (auto& name : { model.fileName, model.preferredFileName })
+            if (name.isNotEmpty() && file.getFileName().equalsIgnoreCase (name))
+                installedName = name;
+
+        if (installedName.isEmpty())
             continue;
 
         if (file.getSize() < 1024 * 1024)
@@ -163,7 +169,7 @@ bool installModelFile (const juce::File& file, juce::String& message)
             return false;
         }
 
-        const auto target = modelsDirectory().getChildFile (model.fileName);
+        const auto target = modelsDirectory().getChildFile (installedName);
         const auto partial = target.getSiblingFile (target.getFileName() + ".copying");
 
         if (file == target)

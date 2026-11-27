@@ -22,7 +22,17 @@ juce::File cacheDirectory()   { return appDataDirectory().getChildFile ("cache")
 
 juce::File ModelSpec::localFile() const
 {
-    return fileOverride != juce::File() ? fileOverride : modelsDirectory().getChildFile (fileName);
+    if (fileOverride != juce::File())
+        return fileOverride;
+
+    if (preferredFileName.isNotEmpty())
+    {
+        const auto preferred = modelsDirectory().getChildFile (preferredFileName);
+        if (preferred.existsAsFile() && preferred.getSize() > 1024)
+            return preferred;
+    }
+
+    return modelsDirectory().getChildFile (fileName);
 }
 
 bool ModelSpec::isInstalled() const
@@ -37,6 +47,9 @@ ModelSpec ModelSpec::bsRoformerSw6()
     m.id = "bs-roformer-sw-6";
     m.displayName = "BS-RoFormer SW (6 stems)";
     m.fileName = "bs_roformer_sw_6stem_fp16.onnx";
+    // The same model converted by tools/export_model.py: identical output, but in a form Core ML
+    // takes as one piece (it splits the published file into 174).
+    m.preferredFileName = "schwanstems_six_stems.onnx";
     // Pinned to one revision, and checked against its SHA-256 after downloading.
     m.url = "https://huggingface.co/elicwhite/bs-roformer-sw-6stem-onnx/resolve/a744f80957374e1735ad70fa122670b7961da8cc/bs_roformer_sw_6stem_fp16.onnx";
     m.sha256 = "d3d2bac77a7023282cb5f35a5807179e34076b60589867b572275f1a8ec36444";

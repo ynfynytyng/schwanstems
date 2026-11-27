@@ -307,6 +307,17 @@ int main (int argc, char* argv[])
                "and the message says what happened to each");
         check (p.getNotice() == message, "the message is kept for the status line");
         schwan::ModelSpec::synth().localFile().deleteFile();
+
+        // The six-stem model can come as the published file or as this project's own conversion;
+        // the conversion is used when both are there.
+        const auto base = schwan::ModelSpec::bsRoformerSw6();
+        check (! base.isInstalled() && base.localFile().getFileName() == "bs_roformer_sw_6stem_fp16.onnx", "six-stem model: the published file by default");
+        const auto own = drop.getChildFile ("schwanstems_six_stems.onnx");
+        own.replaceWithData (juce::MemoryBlock (1200 * 1024, true).getData(), 1200 * 1024);
+        check (p.installModelFiles ({ own.getFullPathName() }).contains ("Installed") && base.isInstalled()
+                   && base.localFile().getFileName() == "schwanstems_six_stems.onnx",
+               "six-stem model: the project's own conversion is installed by dropping it, and then preferred");
+        base.localFile().deleteFile();
     }
 
     // With a one-stem stand-in for the extra models: five stems (vocals, bass, other, synth, orchestral).

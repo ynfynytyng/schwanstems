@@ -46,6 +46,8 @@ p.add_argument("--compare-onnx", help="existing ONNX file of the same model (sam
 p.add_argument("--compare-tolerance", type=float, default=1e-3, help="allowed difference relative to the peak")
 p.add_argument("--opset", type=int, default=17)
 p.add_argument("--model-id", default="")
+p.add_argument("--zero-dc", action="store_true",
+               help="silence the 0 Hz bin of every stem, as the usual implementation of the six-stem model does")
 p.add_argument("--dim", type=int, default=256, help="network width (only for --random test models)")
 p.add_argument("--depth", type=int, default=12, help="number of layers (only for --random test models)")
 a = p.parse_args()
@@ -57,7 +59,7 @@ frames = 1 + a.chunk_samples // HOP
 torch.manual_seed(0)
 if (a.dim, a.depth) != (256, 12) and not a.random:
     sys.exit("--dim and --depth only make sense with --random; real checkpoints fix both.")
-model = BSRoformer(num_stems=len(stems), dim=a.dim, depth=a.depth)
+model = BSRoformer(num_stems=len(stems), dim=a.dim, depth=a.depth, zero_dc=a.zero_dc)
 
 if a.random:
     print("Using random weights")
@@ -119,13 +121,14 @@ def compare(label, got, tolerance, skip_dc=False):
 
 
 if a.compare_onnx:
-    # The published six-stem file was converted from a version of the network that also sets the
-    # DC bin (0 Hz) of every stem to zero. This network leaves it alone, as the X-LANCE models
-    # were trained, so that one bin is left out of the comparison.
+    # The published six-stem file was converted from an implementation that also sets the DC bin
+    # (0 Hz) of every stem to zero. With --zero-dc this network does the same and every bin is
+    # compared; without it (as the X-LANCE models were trained) that one bin is left out.
     reference = run_onnx(a.compare_onnx)
     dc = float(np.abs(reference[0][..., 0, :]).max())
     print(f"{Path(a.compare_onnx).name}: largest value in the DC bin {dc:.2e}")
-    compare(f"tools/bsroformer.py vs {Path(a.compare_onnx).name}, DC bin aside", reference, a.compare_tolerance, skip_dc=True)
+    compare(f"tools/bsroformer.py vs {Path(a.compare_onnx).name}" + ("" if a.zero_dc else ", DC bin aside"),
+            reference, a.compare_tolerance, skip_dc=not a.zero_dc)
 
 if not a.output:
     sys.exit(0)
@@ -152,6 +155,7 @@ metadata = {
     "schwanstems.hop": str(HOP),
     "schwanstems.chunk_samples": str(a.chunk_samples),
     "schwanstems.source_checkpoint": "random" if a.random else Path(a.checkpoint).name,
+    "schwanstems.zero_dc": str(a.zero_dc).lower(),
 }
 del proto.metadata_props[:]
 for key, value in metadata.items():

@@ -156,10 +156,17 @@ class MaskEstimator(nn.Module):
 
 
 class BSRoformer(nn.Module):
-    def __init__(self, num_stems=1, dim=256, depth=12, heads=8, dim_head=64, freqs_per_band=FREQS_PER_BAND):
+    def __init__(self, num_stems=1, dim=256, depth=12, heads=8, dim_head=64, freqs_per_band=FREQS_PER_BAND, zero_dc=False):
         super().__init__()
         self.num_stems = num_stems
         self.bins = sum(freqs_per_band)
+
+        # The usual implementation of the six-stem model silences the 0 Hz bin of every stem.
+        keep = torch.ones(self.bins, 1)
+        if zero_dc:
+            keep[0] = 0.0
+        self.zero_dc = zero_dc
+        self.register_buffer("keep_bins", keep, persistent=False)
 
         time_rotary = RotaryEmbedding(dim_head)
         freq_rotary = RotaryEmbedding(dim_head)
@@ -205,4 +212,7 @@ class BSRoformer(nn.Module):
             out_real.append(real.reshape(b, f, s, t).permute(0, 2, 1, 3))           # [b, s, f, t]
             out_imag.append(imag.reshape(b, f, s, t).permute(0, 2, 1, 3))
 
-        return torch.stack(out_real, dim=1), torch.stack(out_imag, dim=1)
+        out_real, out_imag = torch.stack(out_real, dim=1), torch.stack(out_imag, dim=1)     # [b, n, s, f, t]
+        if self.zero_dc:
+            out_real, out_imag = out_real * self.keep_bins, out_imag * self.keep_bins
+        return out_real, out_imag

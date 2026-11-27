@@ -14,7 +14,7 @@
 set -euo pipefail
 
 DEFAULT_VERSION="1.32.0"
-DEFAULT_SHA256=""       # filled in once the package's checksum has been recorded from a trusted run
+DEFAULT_SHA256="a9150bc2992cbbb6722070da9910e1ffa989a8bfc67bdd5bb8e745ca755641db"   # of the 1.32.0 .nupkg on nuget.org
 
 VERSION="${ONNXRUNTIME_VERSION:-$DEFAULT_VERSION}"
 EXPECTED_SHA256="${ONNXRUNTIME_SHA256:-}"
@@ -88,10 +88,12 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
 
     cp "$REAL" "$DEST/lib/libonnxruntime.dylib"
     chmod u+w "$DEST/lib/libonnxruntime.dylib"
+    # Renaming the library breaks Microsoft's signature, so replace it with a local (ad-hoc) one.
+    codesign --remove-signature "$DEST/lib/libonnxruntime.dylib" 2>/dev/null || true
     install_name_tool -id "@rpath/libonnxruntime.dylib" "$DEST/lib/libonnxruntime.dylib"
-    codesign --force --sign - "$DEST/lib/libonnxruntime.dylib"
-    echo "Architectures: $(lipo -archs "$DEST/lib/libonnxruntime.dylib")"
-    echo "Built for: $(otool -l "$DEST/lib/libonnxruntime.dylib" | grep -A3 LC_BUILD_VERSION | grep minos | head -n 1 | xargs)"
+    codesign --force --timestamp=none --sign - "$DEST/lib/libonnxruntime.dylib"
+    echo "Architectures: $(lipo -archs "$DEST/lib/libonnxruntime.dylib" || true)"
+    echo "Built for macOS: $(otool -l "$DEST/lib/libonnxruntime.dylib" | awk '/LC_BUILD_VERSION/ { found = 1 } found && /minos/ { print $2; exit }' || true)"
 else
     cp "$LIBRARY_DIR"/libonnxruntime*.so* "$DEST/lib/"
     # The library asks to be found as libonnxruntime.so.1 at run time.

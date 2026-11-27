@@ -54,8 +54,8 @@ mkdir -p "$VST3_ROOT" "$AU_ROOT" "$WORK/packages" "$WORK/resources" "$WORK/au-sc
 # Sign the library inside the bundle first, then the bundle around it.
 sign_bundle() {
     if [[ "$CODESIGN_IDENTITY" == "-" ]]; then
-        codesign --force --sign - "$1/Contents/Frameworks/libonnxruntime.dylib"
-        codesign --force --deep --sign - "$1"
+        codesign --force --timestamp=none --sign - "$1/Contents/Frameworks/libonnxruntime.dylib"
+        codesign --force --deep --timestamp=none --sign - "$1"
     else
         codesign --force --timestamp --options runtime --sign "$CODESIGN_IDENTITY" "$1/Contents/Frameworks/libonnxruntime.dylib"
         codesign --force --deep --timestamp --options runtime --sign "$CODESIGN_IDENTITY" "$1"

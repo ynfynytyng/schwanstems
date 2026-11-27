@@ -298,6 +298,11 @@ schwan::SeparationSettings SchwanStemsProcessor::currentSettings() const
     settings.compute = compute == 1 ? schwan::Compute::cpu
                      : compute == 2 ? schwan::Compute::coreML
                                     : schwan::Compute::automatic;
+
+    // Auto goes by the speed test (schwanstems-cli --benchmark). Without one it uses the CPU:
+    // loading a model into Core ML for the first time can take minutes and cannot be cancelled,
+    // which is not something to start inside a DAW unasked.
+    settings.measureBackendIfUnknown = false;
     return settings;
 }
 

@@ -1,14 +1,19 @@
 # SchwanStems
 
-A stem separator that lives inside your DAW. Drop a song on it and it splits the song into **vocals, drums, bass, guitar, piano and everything else**, then plays the stems back in time with the host on **eight separate stereo outputs**, or lets you drag them straight into tracks as audio files.
+A stem separator that lives inside your DAW. Drop a song on it and it splits the song into **vocals, drums, bass, guitar, piano, synth, orchestral and everything else**, then plays the stems back in time with the host on **eight separate stereo outputs**, or lets you drag them straight into tracks as audio files.
 
 It is an instrument plugin (VST3 and AU) for **Apple Silicon Macs, macOS 14 or later**.
 
-**Where it stands (v0.1):** six stems, from the open BS-RoFormer "SW" model. The plugin already has eight stem outputs; outputs 7 and 8 are waiting for a second model (see [What's next](#whats-next)). Separation is done once per song, in the background, not live on incoming audio.
+**Where it stands (v0.2):**
+
+- Six stems (vocals, drums, bass, guitar, piano, other) work out of the box, from the open BS-RoFormer "SW" model.
+- Synth and orchestral are added by two more models that you install once (see [The extra stems](#the-extra-stems)).
+- It is slow: separation runs on the CPU unless a speed test has shown Core ML to be faster on your Mac (see [Speed](#speed)). Expect many minutes per song.
+- Separation is done once per song, in the background, not live on incoming audio.
 
 ## Getting the plugin
 
-Every push to `main` runs the `Build` workflow on GitHub Actions. It compiles the plugin, runs the tests, and produces **`SchwanStems-<version>-macOS.pkg`**. Download it from the run's *Artifacts* section (`SchwanStems-macOS-installer`). Pushing a tag such as `v0.2.0` also publishes the installer as a GitHub Release.
+Every push to `main` runs the `Build` workflow on GitHub Actions. It compiles the plugin, runs the tests, and produces **`SchwanStems-<version>-macOS.pkg`**. Download it from the run's *Artifacts* section (`SchwanStems-macOS-installer`). Pushing a tag such as `v0.3.0` also publishes the installer as a GitHub Release.
 
 The installer offers VST3, Audio Unit or both:
 
@@ -17,13 +22,23 @@ The installer offers VST3, Audio Unit or both:
 
 The installer is not signed with an Apple Developer ID, so macOS will refuse to open it on a double-click. Right-click it and choose **Open**, or allow it under System Settings > Privacy & Security > *Open Anyway*. Then rescan plugins in Live (Settings > Plug-Ins > Rescan).
 
-### The model
+### The main model
 
 The plugin does not ship with the separation model. The first time you open it, it shows **Download model**: a one-time download of about 350 MB from Hugging Face into
 
     ~/Library/Application Support/SchwanStems/models/
 
-The download is pinned to one revision of the file and checked against its SHA-256. After that the plugin never needs the network.
+The download is pinned to one revision of the file and checked against its SHA-256. After that the plugin never needs the network. Keep a copy of the file: the account that first hosted these weights has already disappeared from Hugging Face once.
+
+### The extra stems
+
+Synth and orchestral come from two more model files, about 210 MB each:
+
+1. Open this repository's **Releases** page and find **Extra-stem models** (`models-v1`).
+2. Download `schwanstems_synth.onnx` and `schwanstems_orchestral.onnx`.
+3. Drop both files on the plugin window. It copies them into the models folder and the **Extra stems** switch becomes available.
+
+They are produced by this repository's `Models` workflow, which converts the X-LANCE Music Source Restoration checkpoints (see [The models and their licences](#the-models-and-their-licences)).
 
 ## Using it in Live
 
@@ -46,30 +61,64 @@ Then there are two ways to get the stems into your set.
 | 9/10 | Guitar |
 | 11/12 | Piano |
 | 13/14 | Other |
-| 15/16, 17/18 | reserved for stems 7 and 8 |
+| 15/16 | Synth (with the extra stems) |
+| 17/18 | Orchestral (with the extra stems) |
 
 Each row also has mute, solo and a level, all automatable. **Play** auditions the stems while Live is stopped; click a waveform to move the playhead.
+
+### Extra stems: how they behave
+
+With **Extra stems** on, the plugin first makes the six stems, then runs the synth model and the orchestral model on what is left in *Other*. Each new stem is taken out of *Other*, so the eight stems still add back up to the original exactly.
+
+- It takes roughly **three times as long** as six stems: each extra model is as much work as the main one.
+- The six-stem result is kept in its own cache folder. If you separate a song with six stems first and add the extra stems later, only the two extra models run. If you cancel while the extra stems are being made, you get the finished six.
+- The switch applies to the next song you separate.
 
 ### Things to know
 
 - The plugin plays the song at its own tempo, starting where **Starts at** says on the timeline (in seconds). It does not warp. Drag the stems out if you need that.
-- "Other" also receives whatever the model left out, so the six stems always add back up to the original exactly.
 - A stem with nothing in it (no piano in the song, say) is shown as *nothing found* and left out of **Drag all stems**.
 - **Best** overlaps neighbouring chunks by half and takes about twice as long as **Fast** (a quarter). It applies to the next song you separate.
-- **Core ML** is experimental: it asks Apple's Core ML to run the model on the GPU / Neural Engine. If it cannot start, the plugin falls back to the CPU.
 - Stems are stored as 32-bit float WAVs at 44.1 kHz in `~/Library/Application Support/SchwanStems/cache/`, roughly 20 MB per stem per minute. **Show files** opens the folder; delete anything in there you no longer need.
 - When Live runs at a rate other than 44.1 kHz the plugin converts on the fly with a simple interpolator. For the cleanest result at 48 or 96 kHz, drag the stems out and let Live do the conversion.
 - Songs longer than 30 minutes are refused.
+- Separating uses a lot of memory while it runs: about 6 GB at its peak in testing.
+
+## Speed
+
+The models are large, and on the CPU they are slow. The only measurement so far is from GitHub's hosted Mac runner (a small virtual machine, two threads): about 40 seconds per 4-second chunk for the six-stem model. A real Mac will be several times faster, but a song still takes minutes, and eight stems three times as long as six. Passages that are silent are skipped.
+
+**Compute** chooses what runs the models:
+
+- **CPU**: always works.
+- **Core ML**: Apple's framework, which can use the GPU. Potentially much faster, but **not yet tried on a real Mac**: on the hosted runner the Core ML test of the six-stem model did not finish in 25 minutes. Loading a model into Core ML for the first time can take minutes and cannot be cancelled.
+- **Auto** (the default): Core ML for the models where the speed test found it faster and just as accurate, the CPU otherwise. Until you have run the speed test, that means the CPU.
+
+### The speed test
+
+Run this once in Terminal, with Live closed:
+
+```sh
+"/Library/Audio/Plug-Ins/VST3/SchwanStems.vst3/Contents/Helpers/schwanstems-cli" --benchmark
+```
+
+For each installed model it times one chunk on the CPU, then on Core ML, and checks that Core ML's output matches the CPU's. Core ML is only adopted if it agrees to 40 dB or better and is clearly faster. The result is saved in `~/Library/Application Support/SchwanStems/backend.json`, and **Auto** follows it from then on.
+
+- It gives up after 20 minutes (`--timeout <seconds>` changes that). The CPU timing is written down before Core ML is tried, so a Core ML that hangs, or that you stop with Ctrl-C, simply leaves that model on the CPU.
+- Core ML keeps its compiled copy of each model in `~/Library/Application Support/SchwanStems/coreml-cache/`, so later loads are quicker.
+- `--coreml-units ALL` lets Core ML use the Neural Engine as well as the GPU (the default is `CPUAndGPU`).
+- Delete `backend.json` to forget the results.
 
 ## The command-line tool
 
-`schwanstems-cli` runs the same engine without the plugin, which is handy for comparing against Live's own stem separation:
+`schwanstems-cli` runs the same engine without the plugin, which is handy for comparing against Live's own stem separation. It is inside the plugin bundle (`Contents/Helpers/`) and uses the models the plugin installed.
 
 ```sh
-schwanstems-cli song.wav out-folder                    # uses the model the plugin downloaded
+schwanstems-cli song.wav out-folder                    # six stems
+schwanstems-cli song.wav out-folder --extras           # plus synth and orchestral
 schwanstems-cli song.wav out-folder --step 0.75        # Fast
-schwanstems-cli song.wav out-folder --coreml
-schwanstems-cli song.wav out-folder --model some.onnx
+schwanstems-cli song.wav out-folder --compute coreml   # cpu | coreml | auto
+schwanstems-cli --benchmark                            # the speed test
 ```
 
 ## How it works
@@ -77,31 +126,45 @@ schwanstems-cli song.wav out-folder --model some.onnx
 ```
  song ─► 44.1 kHz stereo ─► 4 s chunks ─► STFT ─► BS-RoFormer (ONNX Runtime) ─► inverse STFT ─┐
                                                                                              ▼
-                 stems on disk ◄── leftover folded into "other" ◄── crossfade overlapping chunks
-                       │
-                       └─► memory-mapped ─► audio thread ─► mix bus + eight stem buses
+        six stems on disk ◄── leftover folded into "other" ◄── crossfade overlapping chunks
+               │
+               ├─► "other" ─► 48 kHz ─► synth model ─► synth stem, taken out of "other"
+               │                 └────► orchestral model ─► orchestral stem, taken out of "other"
+               ▼
+     memory-mapped stems ─► audio thread ─► mix bus + eight stem buses
 ```
 
 - `src/engine/Stft.h` : the transform, matching `torch.stft` / `torch.istft`.
-- `src/engine/Separator.cpp` : runs the network chunk by chunk and stitches the results.
-- `src/engine/StemWorker.cpp` : file in, folder of stems out, on a background thread; the model download.
+- `src/engine/Separator.cpp` : runs one network chunk by chunk and stitches the results.
+- `src/engine/Separation.cpp` : file in, folder of stems out: the six-stem pass, the extra models, and the CPU / Core ML choice.
+- `src/engine/StemWorker.cpp` : the plugin's background thread, the model download, and installing dropped model files.
 - `src/engine/StemSet.cpp` : opens a finished folder for playback.
-- `src/engine/ModelSpec.cpp` : the model's address, checksum and settings. Any network with the same inputs and outputs (see the comment in `ModelSpec.h`) can be dropped in here.
+- `src/engine/ModelSpec.cpp` : each model's file, address, checksum and settings.
 - `src/PluginProcessor.cpp`, `src/PluginEditor.cpp` : the plugin itself.
+- `tools/bsroformer.py`, `tools/export_model.py` : the network and its conversion to ONNX (see below).
 
-### The model and its licence
+### The models and their licences
 
-The network is BS-RoFormer "SW" (six stems), trained by jarredou, in the ONNX conversion published as [`elicwhite/bs-roformer-sw-6stem-onnx`](https://huggingface.co/elicwhite/bs-roformer-sw-6stem-onnx). The conversion code is MIT-licensed, but **the weights themselves carry no clear licence**, and another distributor labels them non-commercial. That is fine for personal use. Sort it out, or train or license a model, before selling anything built on this.
+**Six stems.** BS-RoFormer "SW", in the ONNX conversion published as [`elicwhite/bs-roformer-sw-6stem-onnx`](https://huggingface.co/elicwhite/bs-roformer-sw-6stem-onnx). The conversion code is MIT-licensed, but **the weights themselves carry no clear licence**, and the account that first hosted them is gone.
+
+**Synth and orchestral.** `syn_mss1.pth` and `orch_mss1.pth` from the [X-LANCE Music Source Restoration system](https://github.com/ModistAndrew/xlance-msr) (MIT). They are the same kind of network as the six-stem model, trained at 48 kHz to pull one instrument family out of the six-stem model's *Other*, which is exactly how they are used here. Their authors trained them on MoisesDB and RawStems; MoisesDB is a non-commercial research dataset.
+
+All of this is fine for personal use. Sort out the licensing, or train or license models, before selling anything built on this.
+
+**How the extra models are converted.** Nothing from the X-LANCE code base is run. `tools/bsroformer.py` is this project's own write-up of the network, and only the weights are read from the checkpoints. The `Models` workflow proves the write-up is right before using it: loaded with the six-stem checkpoint, it reproduces the published six-stem ONNX file (which was converted from the original implementation) to about 128 dB in every frequency bin except DC, which that file sets to zero.
 
 ## Tests
 
-The `Build` workflow runs three sets of checks on every push, using small stand-in networks made by `tests/make_test_model.py` (same inputs and outputs as the real one, but simple enough that the right answer is known):
+The `Build` workflow runs three sets of checks on every push, using small stand-in networks made by `tests/make_test_model.py` (same inputs and outputs as the real ones, but simple enough that the right answer is known):
 
-- **Engine tests** (`tests/EngineTests.cpp`): the transform against a directly computed DFT, chunk stitching for several lengths and overlaps, exact-sum, stopping mid-run, resampling, and reading the stems back.
-- **Plugin tests** (`tests/PluginTests.cpp`): drives the processor like a host and checks every bus: transport sync, Multi-out routing, mute / solo / level, start offset, the preview transport, 48 kHz hosts, and saving and restoring a session. Also writes a picture of the editor (`editor.png` in the run's `test-output` artifact).
+- **Engine tests** (`tests/EngineTests.cpp`): the transform against a directly computed DFT, chunk stitching for several lengths and overlaps, exact-sum, stopping mid-run, silent chunks, resampling, reading the stems back, the extra-stem pipeline (including a model at another sample rate, and reuse of a finished six-stem result), and the CPU / Core ML choice.
+- **Plugin tests** (`tests/PluginTests.cpp`): drives the processor like a host and checks every bus: transport sync, Multi-out routing, mute / solo / level, start offset, the preview transport, 48 kHz hosts, saving and restoring a session, installing dropped model files, and extra stems on their own outputs. Also writes a picture of the editor (`editor.png` in the run's `test-output` artifact).
 - **Reference check** (`tests/run_reference_check.sh`): the C++ engine against an independent NumPy implementation of the whole pipeline.
 
-The separate **Model check** workflow downloads the real model on a Mac runner, verifies the checksum, compares the engine with the Python reference on the real network, and prints how long an 8 second clip takes. It runs when `ModelSpec.cpp` or the ONNX Runtime version changes, or by hand from the Actions tab.
+Two more workflows deal with the real models. Both run when their inputs change, or by hand from the Actions tab.
+
+- **Models** (Linux): checks `tools/bsroformer.py` against the published six-stem file, converts the synth and orchestral checkpoints, checks each converted file against PyTorch and the C++ engine against the Python reference on it, runs all three models together on a clip (eight stems that add up to the input), and publishes the two files as the `models-v1` release.
+- **Model check** (Mac): downloads the six-stem model, verifies its checksum, and compares the C++ engine with the Python reference on it. It also checks Core ML on a small network of the same structure, and tries Core ML on the real model with a time limit.
 
 ## Building locally
 
@@ -123,9 +186,16 @@ To sign it, set `CODESIGN_IDENTITY` and `INSTALLER_IDENTITY` (Developer ID Appli
 
 The product name, manufacturer name and plugin codes are near the top of `CMakeLists.txt`.
 
+To convert a model yourself (Python with `torch onnx onnxruntime numpy`):
+
+```sh
+python3 tools/export_model.py --checkpoint syn_mss1.pth --stems synth \
+    --sample-rate 48000 --chunk-samples 240000 --output schwanstems_synth.onnx
+```
+
 ## What's next
 
-- **Stems 7 and 8.** The open [xlance-msr](https://github.com/ModistAndrew/xlance-msr) models (MIT) separate synths, orchestral instruments and percussion as their own classes. They are PyTorch checkpoints, so they need converting to the same ONNX layout first; the plan is to run them on the "other" stem and route the results to outputs 7 and 8.
-- **A longer-context conversion of the main model.** The published ONNX file is fixed at 4 second chunks. The network was trained on longer ones, and converting it at its native length should improve quality at the cost of speed.
-- **Speed.** Measure Core ML properly and make it the default if it holds up.
+- **Core ML numbers from a real Mac.** Everything about Core ML here is untested on real hardware. The speed test above is how to find out; its output decides whether Core ML becomes the default.
+- **A longer-context conversion of the six-stem model.** The published file is fixed at 4 second chunks. Now that `tools/bsroformer.py` is known to reproduce it, the same network can be converted at a longer chunk length, which should improve quality at the cost of speed and memory.
+- **A speed-test button in the plugin**, running the command-line tool in the background.
 - **Capture from a track**, as an alternative to dropping a file.

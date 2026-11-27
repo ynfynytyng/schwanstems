@@ -5,7 +5,7 @@ cmake_minimum_required(VERSION 3.22)
 set(CMAKE_OSX_DEPLOYMENT_TARGET "14.0" CACHE STRING "Minimum macOS version")
 set(CMAKE_OSX_ARCHITECTURES "arm64" CACHE STRING "macOS architectures")
 
-project(SchwanStems VERSION 0.1.0 LANGUAGES C CXX)
+project(SchwanStems VERSION 0.2.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -143,6 +143,21 @@ endfunction()
 # --- Command-line separator -----------------------------------------------------
 schwanstems_console_app(schwanstems-cli)
 target_sources(schwanstems-cli PRIVATE tools/Cli.cpp)
+
+# The command-line tool also travels inside each plugin bundle (Contents/Helpers), where it finds
+# ONNX Runtime in the bundle's Frameworks folder. It is how the speed test is run.
+if(APPLE AND SCHWANSTEMS_BUILD_PLUGIN)
+    target_link_options(schwanstems-cli PRIVATE "-Wl,-rpath,@loader_path/../Frameworks")
+    foreach(format IN LISTS SCHWANSTEMS_FORMATS)
+        set(format_target SchwanStems_${format})
+        add_dependencies(${format_target} schwanstems-cli)
+        add_custom_command(TARGET ${format_target} POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_BUNDLE_CONTENT_DIR:${format_target}>/Helpers"
+            COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:schwanstems-cli>"
+                    "$<TARGET_BUNDLE_CONTENT_DIR:${format_target}>/Helpers/schwanstems-cli"
+            VERBATIM)
+    endforeach()
+endif()
 
 if(SCHWANSTEMS_BUILD_TESTS)
     schwanstems_console_app(schwanstems_tests)

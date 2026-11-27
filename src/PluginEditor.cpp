@@ -343,8 +343,9 @@ SchwanStemsEditor::SchwanStemsEditor (SchwanStemsProcessor& p)
     computeBox.addItem ("CPU", 2);
     computeBox.addItem ("Core ML", 3);
     computeBox.setSelectedId (processor.getCompute() + 1, juce::dontSendNotification);
-    computeBox.setTooltip ("What runs the models. Auto times the CPU against Core ML (the GPU) the first time a model is used, "
-                           "and uses Core ML if it is faster and gives the same result.");
+    computeBox.setTooltip ("What runs the models. Auto uses Core ML (the GPU) for the models where the speed test found it faster "
+                           "and just as accurate, and the CPU otherwise; see the README for how to run the speed test. "
+                           "Core ML forces it: the first use of each model can take several minutes to load and cannot be cancelled.");
     computeBox.setColour (juce::ComboBox::backgroundColourId, colours::panelLight);
     computeBox.setColour (juce::ComboBox::textColourId, colours::text);
     computeBox.setColour (juce::ComboBox::outlineColourId, juce::Colours::transparentBlack);

@@ -82,6 +82,12 @@ jobs:
           otool -l "$VST3/Contents/MacOS/SchwanStems" | grep -A2 LC_RPATH | grep "@loader_path/../Frameworks"
           codesign --verify --deep --verbose=2 "$VST3"
           codesign --verify --deep --verbose=2 "$AU"
+          # The command-line tool inside the bundle (used for the speed test) must start, and
+          # must look for ONNX Runtime inside the bundle too.
+          HELPER="$VST3/Contents/Helpers/schwanstems-cli"
+          otool -l "$HELPER" | grep -A2 LC_RPATH | grep "@loader_path/../Frameworks"
+          codesign --verify --verbose=2 "$HELPER"
+          "$HELPER" 2>&1 | grep "usage: schwanstems-cli --benchmark"
 
       # The two validation steps report problems without blocking the installer:
       # hosted runners have no audio hardware and can fail for reasons unrelated to the plugin.

@@ -12,7 +12,7 @@ namespace schwan
 /** What runs the models. */
 enum class Compute
 {
-    automatic,  // time the CPU against Core ML once per model, and use Core ML if it is faster and agrees
+    automatic,  // Core ML where a speed test has shown it to be faster and correct, otherwise the CPU
     cpu,
     coreML
 };
@@ -27,6 +27,12 @@ struct SeparationSettings
 
     Compute compute = Compute::automatic;
     juce::String coreMLUnits { "CPUAndGPU" };
+
+    /** With Compute::automatic and no speed-test result for a model yet: run the test now (true),
+        or just use the CPU (false). Loading a large model into Core ML for the first time can take
+        many minutes and cannot be interrupted, so the plugin never does it on its own; the
+        command-line tool does. */
+    bool measureBackendIfUnknown = true;
 
     /** Ignore a remembered CPU / Core ML result and measure again. */
     bool retestBackend = false;
@@ -53,10 +59,15 @@ struct BackendDecision
     juce::String note;              // one line for the log / UI
 };
 
-/** Decides between the CPU and Core ML for `model` by running one chunk of `signal` (stereo, at
-    the model's sample rate) on both, the first time; the answer is remembered in backend.json in
-    the app's data folder. Core ML is chosen only if its output matches the CPU's and it is
-    clearly faster. `report` gets a status line and returns false to cancel. */
+/** Decides between the CPU and Core ML for `model`. The first time (if the settings allow it) it
+    runs one chunk of `signal` (stereo, at the model's sample rate) on both; the answer is
+    remembered in backend.json in the app's data folder. Core ML is chosen only if its output
+    matches the CPU's and it is clearly faster.
+
+    The CPU result is written down before Core ML is tried, so if the Core ML attempt is killed
+    (it can take very long, or fail badly) the remembered answer is "CPU".
+
+    `report` gets a status line and returns false to cancel. */
 BackendDecision chooseBackend (const ModelSpec& model, const juce::AudioBuffer<float>& signal,
                                const SeparationSettings& settings,
                                const std::function<bool (const juce::String&)>& report);

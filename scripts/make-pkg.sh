@@ -43,6 +43,10 @@ for bundle in "$VST3_BUNDLE" "$AU_BUNDLE"; do
         echo "Missing ONNX Runtime inside $bundle - the plugin would not load." >&2
         exit 1
     fi
+    if [[ ! -x "$bundle/Contents/Helpers/schwanstems-cli" ]]; then
+        echo "Missing the command-line tool inside $bundle." >&2
+        exit 1
+    fi
 done
 
 WORK="$(mktemp -d)"
@@ -55,9 +59,11 @@ mkdir -p "$VST3_ROOT" "$AU_ROOT" "$WORK/packages" "$WORK/resources" "$WORK/au-sc
 sign_bundle() {
     if [[ "$CODESIGN_IDENTITY" == "-" ]]; then
         codesign --force --timestamp=none --sign - "$1/Contents/Frameworks/libonnxruntime.dylib"
+        codesign --force --timestamp=none --sign - "$1/Contents/Helpers/schwanstems-cli"
         codesign --force --deep --timestamp=none --sign - "$1"
     else
         codesign --force --timestamp --options runtime --sign "$CODESIGN_IDENTITY" "$1/Contents/Frameworks/libonnxruntime.dylib"
+        codesign --force --timestamp --options runtime --sign "$CODESIGN_IDENTITY" "$1/Contents/Helpers/schwanstems-cli"
         codesign --force --deep --timestamp --options runtime --sign "$CODESIGN_IDENTITY" "$1"
     fi
 }
@@ -102,7 +108,7 @@ build_component au "$WORK/au-root" "$WORK/au-scripts"
 cat > "$WORK/resources/welcome.txt" <<WELCOME
 SchwanStems $VERSION
 
-Splits a song into stems (vocals, drums, bass, guitar, piano and everything else) and plays them back in time with your DAW, one stereo output per stem.
+Splits a song into stems (vocals, drums, bass, guitar, piano and everything else, plus synth and orchestral with two optional model files) and plays them back in time with your DAW, one stereo output per stem.
 
 For Apple Silicon Macs running macOS 14 or later.
 

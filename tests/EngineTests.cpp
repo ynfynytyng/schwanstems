@@ -454,6 +454,14 @@ void testBackendChoice (const juce::File& modelFile, const juce::File& scratch)
     status.clear();
     const auto second = schwan::chooseBackend (model, signal, settings, [&] (const juce::String& text) { status = text; return true; });
     check (! second.measured && second.useCoreML == first.useCoreML && status.isEmpty(), "and reused the next time without testing again");
+
+    // The plugin never starts the test itself: with nothing on record it stays on the CPU.
+    auto untested = model;
+    untested.id = "test-never-measured";
+    settings.measureBackendIfUnknown = false;
+    const auto third = schwan::chooseBackend (untested, signal, settings, [&] (const juce::String& text) { status = text; return true; });
+    check (! third.useCoreML && ! third.measured && status.isEmpty() && third.note.contains ("no speed test"),
+           "without a speed test on record, and not allowed to run one, it is the CPU");
    #else
     juce::ignoreUnused (scratch);
     check (! first.useCoreML && ! first.measured, "always the CPU where there is no Core ML");

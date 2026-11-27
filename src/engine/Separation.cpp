@@ -423,7 +423,8 @@ BackendDecision chooseBackend (const ModelSpec& model, const juce::AudioBuffer<f
 
    #if ! JUCE_MAC
     juce::ignoreUnused (model, signal, settings, report);
-    return decision;        // Core ML only exists on macOS
+    decision.note = "Core ML is only available on macOS, so this model runs on the CPU";
+    return decision;
    #else
     const auto modelFile = model.localFile();
     const auto store = appDataDirectory().getChildFile ("backend.json");
@@ -443,8 +444,35 @@ BackendDecision chooseBackend (const ModelSpec& model, const juce::AudioBuffer<f
         }
     }
 
-    if (report != nullptr && ! report ("Comparing the CPU with Core ML for this model (first time only)"))
+    if (! settings.measureBackendIfUnknown && ! settings.retestBackend)
+    {
+        decision.note = "no speed test has been run for this model, so it stays on the CPU";
         return decision;
+    }
+
+    if (report != nullptr && ! report ("Comparing the CPU with Core ML for " + model.displayName))
+        return decision;
+
+    // Writes the current state of `decision` into backend.json.
+    const auto remember = [&]
+    {
+        auto all = juce::JSON::parse (store);
+        if (all.getDynamicObject() == nullptr)
+            all = juce::var (new juce::DynamicObject());
+
+        auto* entry = new juce::DynamicObject();
+        entry->setProperty ("coreML", decision.useCoreML);
+        entry->setProperty ("cpuSeconds", decision.cpuSeconds);
+        entry->setProperty ("coreMLSeconds", decision.coreMLSeconds);
+        entry->setProperty ("agreementDb", decision.agreementDb);
+        entry->setProperty ("modelBytes", modelFile.getSize());
+        entry->setProperty ("units", settings.coreMLUnits);
+        entry->setProperty ("note", decision.note);
+        all.getDynamicObject()->setProperty (juce::Identifier (model.id.replaceCharacters ("-+.", "___")), juce::var (entry));
+
+        store.getParentDirectory().createDirectory();
+        store.replaceWithText (juce::JSON::toString (all));
+    };
 
     // One chunk from the loudest part of the signal.
     const int valid = model.validSamples();
@@ -508,6 +536,14 @@ BackendDecision chooseBackend (const ModelSpec& model, const juce::AudioBuffer<f
         return decision;    // the real run will report the problem properly
     }
 
+    // If the Core ML attempt below never returns, this is what stays on record.
+    decision.note = "Core ML did not finish its test; staying on the CPU, "
+                  + juce::String (decision.cpuSeconds, 1) + " s per chunk";
+    remember();
+
+    if (report != nullptr && ! report ("Loading " + model.displayName + " into Core ML (this can take several minutes the first time)"))
+        return decision;
+
     auto ran = Ran::onCpu;
     juce::String failure;
 
@@ -562,27 +598,7 @@ BackendDecision chooseBackend (const ModelSpec& model, const juce::AudioBuffer<f
                                             : (agrees ? "staying on the CPU" : "Core ML's output is not accurate enough, staying on the CPU"));
     }
 
-    // Remember the answer.
-    auto* root = remembered.getDynamicObject();
-    juce::var holder;
-    if (root == nullptr)
-    {
-        root = new juce::DynamicObject();
-        holder = juce::var (root);
-    }
-
-    auto* entry = new juce::DynamicObject();
-    entry->setProperty ("coreML", decision.useCoreML);
-    entry->setProperty ("cpuSeconds", decision.cpuSeconds);
-    entry->setProperty ("coreMLSeconds", decision.coreMLSeconds);
-    entry->setProperty ("agreementDb", decision.agreementDb);
-    entry->setProperty ("modelBytes", modelFile.getSize());
-    entry->setProperty ("units", settings.coreMLUnits);
-    entry->setProperty ("note", decision.note);
-    root->setProperty (juce::Identifier (model.id.replaceCharacters ("-+.", "___")), juce::var (entry));
-
-    store.getParentDirectory().createDirectory();
-    store.replaceWithText (juce::JSON::toString (juce::var (root)));
+    remember();
     return decision;
    #endif
 }

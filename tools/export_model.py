@@ -46,6 +46,8 @@ p.add_argument("--compare-onnx", help="existing ONNX file of the same model (sam
 p.add_argument("--compare-tolerance", type=float, default=1e-3, help="allowed difference relative to the peak")
 p.add_argument("--opset", type=int, default=17)
 p.add_argument("--model-id", default="")
+p.add_argument("--dim", type=int, default=256, help="network width (only for --random test models)")
+p.add_argument("--depth", type=int, default=12, help="number of layers (only for --random test models)")
 a = p.parse_args()
 
 stems = a.stems.split(",")
@@ -53,7 +55,9 @@ bins = N_FFT // 2 + 1
 frames = 1 + a.chunk_samples // HOP
 
 torch.manual_seed(0)
-model = BSRoformer(num_stems=len(stems))
+if (a.dim, a.depth) != (256, 12) and not a.random:
+    sys.exit("--dim and --depth only make sense with --random; real checkpoints fix both.")
+model = BSRoformer(num_stems=len(stems), dim=a.dim, depth=a.depth)
 
 if a.random:
     print("Using random weights")

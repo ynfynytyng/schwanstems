@@ -28,6 +28,12 @@ fi
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
+RELEASE_API="https://api.github.com/repos/microsoft/onnxruntime/releases/tags/v$VERSION"
+AUTH=()
+if [[ -n "${GH_TOKEN:-${GITHUB_TOKEN:-}}" ]]; then
+    AUTH=(-H "Authorization: Bearer ${GH_TOKEN:-${GITHUB_TOKEN:-}}")
+fi
+
 FOUND=""
 for name in "${CANDIDATES[@]}"; do
     url="https://github.com/microsoft/onnxruntime/releases/download/v$VERSION/$name.tgz"
@@ -38,8 +44,35 @@ for name in "${CANDIDATES[@]}"; do
     fi
 done
 
+# The plain download address occasionally refuses; ask the API for the asset instead.
+if [[ -z "$FOUND" ]]; then
+    curl -sSL ${AUTH[@]+"${AUTH[@]}"} -H "Accept: application/vnd.github+json" -o "$WORK/release.json" "$RELEASE_API" || true
+    for name in "${CANDIDATES[@]}"; do
+        asset="$(python3 - "$WORK/release.json" "$name.tgz" <<'PY' || true
+import json, sys
+try:
+    release = json.load(open(sys.argv[1]))
+except Exception:
+    sys.exit(0)
+for a in release.get("assets", []):
+    if a.get("name") == sys.argv[2]:
+        print(a["url"])
+PY
+)"
+        if [[ -n "$asset" ]]; then
+            echo "Trying $asset ($name.tgz)"
+            if curl -fsSL --retry 3 ${AUTH[@]+"${AUTH[@]}"} -H "Accept: application/octet-stream" -o "$WORK/onnxruntime.tgz" "$asset"; then
+                FOUND="$name"
+                break
+            fi
+        fi
+    done
+fi
+
 if [[ -z "$FOUND" ]]; then
     echo "Could not download ONNX Runtime $VERSION. Set ONNXRUNTIME_VERSION to a release that exists." >&2
+    echo "What the release page lists:" >&2
+    grep -E '"(name|message|tag_name)"' "$WORK/release.json" 2>/dev/null | head -40 >&2 || true
     exit 1
 fi
 

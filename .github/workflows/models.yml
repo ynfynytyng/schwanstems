@@ -68,11 +68,22 @@ jobs:
           SHA="$(sed -nE 's/^ *m\.sha256 = "(.*)";/\1/p' src/engine/ModelSpec.cpp)"
           fetch "$URL" six_stem.onnx "$SHA"
 
+      - name: "Check 0: the conversion-ready network against a literal write-up of it"
+        run: |
+          python3 -m pip install --quiet einops rotary_embedding_torch
+          python3 tests/bsroformer_literal.py --stems 2 --frames 24
+
       - name: "Check 1: this project's network against the published six-stem file"
         run: |
           python3 tools/export_model.py --checkpoint checkpoints/sw.ckpt \
             --stems bass,drums,other,vocals,guitar,piano --sample-rate 44100 --chunk-samples 176400 \
             --compare-onnx checkpoints/six_stem.onnx
+
+      - name: Explain a mismatch
+        if: failure()
+        run: |
+          python3 tests/diagnose_network.py checkpoints/sw.ckpt checkpoints/six_stem.onnx \
+            --stems bass,drums,other,vocals,guitar,piano --chunk-samples 176400
 
       - name: Convert the synth model
         run: |

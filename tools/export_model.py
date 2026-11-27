@@ -72,10 +72,16 @@ else:
 
 model.eval()
 
-# A test input shaped like a real spectrogram: the STFT of noise with a spectral tilt.
+# A music-like test input: notes with harmonics and slow level changes over a noise floor.
 generator = torch.Generator().manual_seed(1)
-audio = torch.randn(2, a.chunk_samples, generator=generator).cumsum(-1)
-audio = 0.2 * audio / audio.abs().max() + 0.02 * torch.randn(2, a.chunk_samples, generator=generator)
+time = torch.arange(a.chunk_samples) / a.sample_rate
+audio = torch.zeros(2, a.chunk_samples)
+for i, frequency in enumerate([55.0, 220.0, 329.6, 880.0, 1760.0]):
+    envelope = 0.5 + 0.5 * torch.sin(2 * torch.pi * (0.3 + 0.2 * i) * time + i)
+    tone = sum(torch.sin(2 * torch.pi * frequency * h * time + i * h) / h for h in range(1, 6))
+    audio[0] += 0.06 * envelope * tone
+    audio[1] += 0.06 * (1 - 0.1 * i) * envelope * tone
+audio += 0.01 * torch.randn(2, a.chunk_samples, generator=generator)
 spec = torch.stft(audio, N_FFT, HOP, N_FFT, window=torch.hann_window(N_FFT), return_complex=True)
 spec_real, spec_imag = spec.real.unsqueeze(0).contiguous(), spec.imag.unsqueeze(0).contiguous()
 assert spec_real.shape == (1, 2, bins, frames), spec_real.shape

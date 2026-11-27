@@ -47,11 +47,21 @@ for item in session.get_inputs():
 for item in session.get_outputs():
     print(f"onnx output {item.name}: {item.shape} {item.type}")
 meta = session.get_modelmeta()
-print(f"onnx producer: {meta.producer_name} {meta.version}; metadata: {dict(meta.custom_metadata_map)}")
+print(f"onnx producer: {meta.producer_name}")
+for key, value in meta.custom_metadata_map.items():
+    print(f"  metadata {key}: {value[:300]}")
 
+# A music-like test signal: notes with harmonics and slow level changes over a noise floor, and
+# nothing at DC.
 generator = torch.Generator().manual_seed(1)
-audio = torch.randn(2, a.chunk_samples, generator=generator).cumsum(-1)
-audio = 0.2 * audio / audio.abs().max() + 0.02 * torch.randn(2, a.chunk_samples, generator=generator)
+time = torch.arange(a.chunk_samples) / 44100.0
+audio = torch.zeros(2, a.chunk_samples)
+for i, frequency in enumerate([55.0, 220.0, 329.6, 880.0, 1760.0]):
+    envelope = 0.5 + 0.5 * torch.sin(2 * torch.pi * (0.3 + 0.2 * i) * time + i)
+    tone = sum(torch.sin(2 * torch.pi * frequency * h * time + i * h) / h for h in range(1, 6))
+    audio[0] += 0.06 * envelope * tone
+    audio[1] += 0.06 * (1 - 0.1 * i) * envelope * tone
+audio += 0.01 * torch.randn(2, a.chunk_samples, generator=generator)
 spec = torch.stft(audio, n_fft, hop, n_fft, window=torch.hann_window(n_fft), return_complex=True)
 real, imag = spec.real.unsqueeze(0).contiguous(), spec.imag.unsqueeze(0).contiguous()
 
@@ -90,6 +100,14 @@ def report(label, out):
         print(f"    {s:>8} " + " ".join(f"{db(ref[0, i], out[0, j]):6.1f}" for j in range(len(stems))))
     print(f"  same order, channels swapped: {db(ref[0], out[0][:, ::-1]):.1f} dB; conjugated: {db(ref[0], np.conj(out[0])):.1f} dB; "
           f"overall: {db(ref[0], out[0]):.1f} dB")
+    regions = [("bin 0 (DC)", slice(0, 1)), ("bins 1-4", slice(1, 5)), ("bins 5-50", slice(5, 51)),
+               ("bins 51-400", slice(51, 401)), ("bins 401-1024", slice(401, 1025))]
+    print("  by frequency: " + "; ".join(
+        f"{name} {db(ref[0][:, :, r], out[0][:, :, r]):.1f} dB (ref {level(ref[0][:, :, r]):.0f}, this {level(out[0][:, :, r]):.0f})"
+        for name, r in regions))
+    frames = ref.shape[-1]
+    spans = [("first 10 frames", slice(0, 10)), ("middle", slice(10, frames - 10)), ("last 10 frames", slice(frames - 10, frames))]
+    print("  by time: " + "; ".join(f"{name} {db(ref[0][..., r], out[0][..., r]):.1f} dB" for name, r in spans))
 
 
 def build():
